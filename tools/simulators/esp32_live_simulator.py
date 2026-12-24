@@ -134,7 +134,7 @@ class TelemetrySimulator:
         """
         if getattr(self, "isInReverse", False) or self.gear == -1:
             return True
-        return self.speed < 0
+        return self.speed < 0 and self.gear != 0
 
 # Mock LCD drawing functions that work with pygame
 class LCDSimulator:

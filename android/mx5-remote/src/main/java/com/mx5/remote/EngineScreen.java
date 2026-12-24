@@ -34,7 +34,7 @@ public class EngineScreen extends Screen {
         coolant = new Ui.Stat(c, p, "COOLANT", "\u00b0F");
         intake = new Ui.Stat(c, p, "INTAKE", "\u00b0F");
         ambient = new Ui.Stat(c, p, "AMBIENT", "\u00b0F");
-        oil = new Ui.Stat(c, p, "OIL", "");
+        oil = new Ui.Stat(c, p, "OIL", "").asStatus();
         panel.body.addView(gridFill(c, coolant, intake, ambient, oil));
 
         maf = new Ui.Stat(c, p, "MAF", "g/s");

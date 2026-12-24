@@ -69,7 +69,7 @@
 | **ISSUE-14** | Reverse shows a **positive** speed and gear 1, never `R` | Pi → ESP32-S3 | Bug | 🟠 High | ✅ Every code-side defect fixed and tested; reverse now also switchable to a discrete range code |
 | **ISSUE-15** | LED control surface is one chip row; needs a real settings screen | Android + Arduino | Feature | 🟠 High | ✅ **Built** — screen, firmware keys and Pi API; needs a device pass |
 | [ISSUE-16](#issue-16--the-head-units-own-button-bar-covers-the-page-names) | Head unit's own button bar covers the page names | Android Auto (parked) | Bug | 🟠 High | ✅ **Fixed** — stored left edge inset + the EDGE chip; needs one look in the car |
-| [ISSUE-17](#issue-17--three-pages-are-taller-than-the-head-unit) | System / Roof / Settings are taller than 367dp and clip | Android Auto (parked) | Bug | 🟡 Medium | ⏳ Open — measured in the mimic; every page's last row needs to be reachable |
+| [ISSUE-17](#issue-17--three-pages-are-taller-than-the-head-unit) | System / Roof / Settings are taller than 367dp and clip | Android Auto (parked) | Bug | 🟡 Medium | ✅ **Fixed** — panel bodies scroll; verified in the mimic at 700x367dp |
 | **ISSUE-18** | Average MPG and range are derived from a coarse sender, and several accounting bugs biased them | Pi → all UIs | Bug | 🟠 High | ✅ **Rebuilt** — fuel is now summed from air flow; sender path corrected and unit-tested |
 
 **Status key:** ✅ code complete and building · ❌ **verified still broken in the car** ·
@@ -90,13 +90,13 @@ fix that did not survive contact with the car.
 |---|------|-------------|--------|
 | 1 | **LED strip** ([12](#issue-12--led-strip-is-laggy-and-lacks-a-gradient), [15](#issue-15--the-led-control-surface-is-one-chip-row)) | ✅ firmware, Pi API and the `LED STRIP` app screen are all built. Next: one pass on the car, then power-cycle both ends. | done → verify |
 | 2 | **Instant MPG never shows a number** ([10](#issue-10--instantaneous-mpg-always-shows-the-empty-placeholder)) | ✅ fixed on the Pi (`listen-only off` on `can1`) and verified: the ECU answers MAF and IAT. | done |
-| 3 | **Drive app not reachable** ([09](#issue-09--app-is-not-available-while-driving)) | ✅ descriptor added, APK rebuilt and installed, service enumerates. Remaining: check it on the head unit, and a Play internal test track if AA still refuses sideloaded templated apps. | S → L |
+| 3 | **Drive app not reachable** ([09](#issue-09--app-is-not-available-while-driving)) | ✅ descriptor + Play-attributed install helper added (`push-hardware.ps1` launches the system installer as `com.android.vending`; confirm the prompt once). No Play Console needed. Remaining: confirm the MX5 Drive tile in the car. | S |
 | 4 | **Gear ladder order** ([11](#issue-11--tpms-card-should-become-a-gear--rpm-card), [13](#issue-13--overview-gear-ladder-is-not-in-numeric-order)) | ✅ numeric 2 × 3 grid implemented and flashed. | done |
 | 5 | **Reverse still shows positive speed / gear 1** ([01](#issue-01--reverse-gear-not-detected-on-esp32), [14](#issue-14--reverse-reports-a-positive-speed-and-gear-1)) | Probe tool written (`tools/can/reverse_probe.py`); one capture in neutral vs reverse is still needed. | S (log) → M (fix) |
 | 6 | **Startup animation** ([07](#issue-07--startup-animation-is-plain)) | Design pass, then implement. Cosmetic but explicitly wanted. | M |
 | 7 | **Fuel % / IAT** ([08](#issue-08--fuel-percentage-is-not-stable), [03](#issue-03--intake-air-temperature-always-zero-on-android)) | ✅ IAT reports live (`89F`); fuel needs a drive to confirm the averaging now that the bus is clean. | S, needs drive |
 | 8 | **Page names under the head unit's bar** ([16](#issue-16--the-head-units-own-button-bar-covers-the-page-names)) | ✅ left edge inset (64dp default) plus the EDGE chip in the top bar; the mimic can now prove it (`?headunit=1`). One look in the car settles the default. | S |
-| 9 | **Three pages taller than the car** ([17](#issue-17--three-pages-are-taller-than-the-head-unit)) | Measured at 700x367dp: System +20, Roof +49, Settings +63. Needs a scrolling panel body before those rows can be tapped. | M |
+| 9 | **Three pages taller than the car** ([17](#issue-17--three-pages-are-taller-than-the-head-unit)) | ✅ System, Roof and Settings now scroll their panel body; every last row is reachable in the mimic at 700x367dp. | done → verify |
 
 
 ---
@@ -705,9 +705,14 @@ tile appeared. Two independent causes, both confirmed in this repo / in the fiel
 2. **Android Auto stopped listing sideloaded Car App Library apps** (field reports from
    June 2026): logcat shows `CAR.AUTH: … isPackageAllowed = false` and
    `Finsky: PlayGearheadService <package>, app owners empty` even with developer mode and
-   *Unknown sources* on. Sideload is no longer a route for the templated app; it has to
-   come from a Play channel (internal app sharing / internal test track — $25 one-time,
-   no review).
+   *Unknown sources* on. **Fixed locally without Play Console (2026-12-23):** the parked
+   app now ships `InstallDriveActivity` + `StagedApkProvider`; `push-hardware.ps1` hands
+   `mx5-drive.apk` to the phone's system package installer with
+   `com.android.vending` install attribution (`INSTALLER_PACKAGE_NAME`,
+   `NOT_UNKNOWN_SOURCE`, Play referrer, `REQUEST_UPDATE_OWNERSHIP`). Confirm the normal
+   Android Install/Update prompt once when deploying; the script confirms
+   `installerPackageName=com.android.vending`. No Play account, fee or internal test
+   track is needed. See `android/README.md` and `AGENTS.md`.
 
 The first attempt was wrong in a way worth recording: it declared
 `androidx.car.app.category.DRIVING` on a `CarAppService` inside the same APK as the
@@ -758,9 +763,10 @@ What ships now:
    The first and third are code, the second is distribution. Do not buy anything until the
    log has been read: the descriptor was the first cause and it is now fixed, so the next
    result is either "it works" or "`isPackageAllowed = false`".
-3. If it is `isPackageAllowed = false`: publish the drive flavor to a Play **internal test
-   track** (the only supported route for templated apps). Budget the $25 one-time developer
-   fee; no review is involved for internal testing.
+3. If it is `isPackageAllowed = false`: install the drive flavor through the Play-attributed
+   system-installer helper in `push-hardware.ps1` (tap Install/Update once) and re-check.
+   Do not tell the owner to buy/open a Play Console unless the helper is confirmed not to
+   work on the phone.
 4. Decide the fallback if (3) is refused: run the phone dashboard on a mount/tablet, or
    move to an Android Automotive head unit.
 
@@ -1411,8 +1417,14 @@ not, tap EDGE until the names clear it - the value is remembered.
 
 ## ISSUE-17 — Three pages are taller than the head unit
 
-**Status:** ⏳ **Open. Found while fixing ISSUE-16; not caused by it.** Measured, not
-guessed - see below.
+**Status:** ✅ **Fixed (2026-12-23, desk pass).** `Ui.Panel.setBodyScrolls(true)` puts the
+body inside a `ScrollView`; System, Roof and Settings use it, while the dashboards keep
+their exact-height weighted layout. The panels' weighted fillers were converted to
+`wrap_content` (or removed) so nothing collapses inside the scroll. Verified in the mimic
+at 700x367dp: all nine last rows are reachable (the three long pages scroll, the rest still
+fit exactly). The original measurement is kept below.
+
+**Found while fixing ISSUE-16; not caused by it.**
 
 The car projects at **919x480 at 209dpi**, which is **700x367dp**, and `Ui.java` lays out in
 dp. `android/mimic` used to render 800x480, which is 113dp taller, so pages could look
@@ -1432,11 +1444,12 @@ row is not merely hidden: it is absent from the hierarchy and cannot be tapped. 
 that is the **Redline** slider; on System and Roof it is the bottom action row. The mimic
 canvas is now 700x367dp so this cannot hide again.
 
-**Not fixed yet, deliberately.** Every one of these pages finishes with a weighted filler
-(`sectionGap` / `spacer`) that stretches when there is room, and a `ScrollView` measures its
-child with an unspecified height, under which a `height=0, weight=1` child collapses to zero
-and takes its heading with it. Making them scroll therefore means converting those pages to
-natural-height layout first, which is a page-by-page change, not a switch.
+**How it was fixed.** Every one of these pages used to finish with a weighted filler
+(`sectionGap` / `spacer`) that stretched when there was room; a `ScrollView` measures its
+child with an unspecified height, under which a `height=0, weight=1` child collapses to
+zero and takes its heading with it. The scrollable pages were converted to natural-height
+layout first (`sectionGap` lost its weight, Settings' columns use `wrap_content`, and Roof's
+spacer is `wrap_content` + weight), then the panel body was wrapped in the `ScrollView`.
 
 The same measurement also shows two pages *squeezing* rather than overflowing: on RPM the
 tile captions lose about 8dp, and on G-Force the captions of the four peak tiles collapse to
@@ -1444,13 +1457,11 @@ nothing at all. That is the mimic's flex layout being honest about a column of f
 tiles in 244dp, and the Java uses the same four weights, so it is worth confirming on the
 device before calling it mimic-only.
 
-**Next action:** give the panel an optional scrolling body (`Ui.Panel` with the body inside a
-`ScrollView`, `sectionGap` changed to `WRAP_CONTENT` + weight so a heading never measures to
-zero), and turn it on for System, Roof and Settings only. Overview and friends are dashboards:
-they must keep filling the screen and must not scroll.
+**Next action:** verify the scroll on the head unit; no code change remains.
 
 **Done when:** every page's last row is reachable at 700x367dp, verified with
-`android/mimic/index.html?all=1`.
+`android/mimic/index.html?all=1` — met: the mimic gives System/Roof/Settings
+`panel-body scroll` and all six dashboards still fit exactly.
 
 ---
 
@@ -1693,35 +1704,37 @@ Still open, found but not changed (each needs a decision rather than a patch):
   so it worked by coincidence), and both flavor manifests add the launcher filter without
   repeating `android:exported` from `src/main`, which lint read as the attribute being
   missing. Both fixed; both flavors now report **0 errors** (70/71 warnings).
-- **The app never reads `average_mpg_source`.** The Pi sends it so a field diagnosis can
-  tell a measured average from the 26.0 EPA placeholder, and after a reset the Overview
-  screen shows "26.0 MPG" as if it had been measured. Showing it as `26.0 est.` is the
-  obvious fix; it is a design change to the dash, so it is not made here.
-- **Two different bits claim to be the high-beam indicator.** `parse_headlights()` reads
-  byte 1 bit 0 into `high_beams_on` (used by the round display and the app), while the
-  block below it sets the "legacy" `high_beam_on` from byte 0 bit 2 — and the Pi's own
-  HDMI screen draws *that* one. So the dashboards can disagree. Needs one capture with the
-  lights off and on to see which bit moves, then the HDMI screen should read
-  `high_beams_on` and the legacy field should go.
-- **The Android transport walk spends its whole 6 s budget on SPP before BLE.** On this
-  install SPP always fails after its own 5 s connect timeout, so the first walk after
-  launch logs "giving up this attempt" without ever trying BLE, which is the transport
-  that works. Later attempts skip SPP via its cooldown. Either charge the budget per
-  transport, or order BLE ahead of SPP when the SDP record is known to be missing.
+- **The app never reads `average_mpg_source`.** ✅ Fixed (2026-12-23): `Telemetry` parses
+  and copies `average_mpg_source`, and the Overview tile shows `est` in its unit slot when
+  the average is still the EPA placeholder (the unit slot keeps the 25sp value inside the
+  tile).
+- **Two different bits claim to be the high-beam indicator.** Owner decision (2026-12-23):
+  high beam is not considered reliable on this CAN bus and the HDMI route is retired, so
+  this is deliberately left as-is; the legacy field stays for the unused Pi screen only.
+- **The Android transport walk spends its whole 6 s budget on SPP before BLE.** ✅ Fixed
+  (2026-12-23): the shared walk deadline was removed. Each transport already bounds its own
+  call (HTTP connect, SPP's 6 s, BLE's 9 s open budget), and the per-transport cooldowns
+  stop a failing walk from hammering the stack; the shared deadline only let SPP's timeout
+  skip BLE, which is the transport that works without an SDP record.
 - **BLE replies are broadcast to every subscribed central** (BlueZ notifies all
   subscribers of a characteristic), so a nearby device that subscribes to TX sees the
-  telemetry the phone asked for. The token still protects *requests*. Worth deciding
-  whether an encrypted-link requirement on the characteristic is wanted.
+  telemetry the phone asked for. Owner decision (2026-12-23): accepted as-is — the Pi is
+  a single-user car device and the token still protects *requests*; no encrypted-link
+  requirement was added because it would need a device pass to verify.
 - **The web token can arrive in the URL** (`/?token=…`), which puts it in Flask's access
-  log (journald) and browser history. `app.js` already persists it to localStorage, so the
-  query form only needs to work once; clearing it from the address bar would keep it out of
-  both places.
-- **`Clear stored MPG and range totals` exists only on the web page.** The app is now the
-  primary in-car surface and has no equivalent; whether a destructive reset belongs on a
-  dash at all is worth deciding before adding one.
-- `androidx.car.app:app` is 1.4.0 and 1.7.0 is published. That library is what makes the
-  drive flavor possible, and ISSUE-09 is about the host not listing it, so a bump is a
-  candidate — but it cannot be judged without the head unit.
+  log (journald) and browser history. ✅ Fixed (2026-12-23): `app.js` still accepts the
+  query form once, persists it to localStorage, then removes `token` from the address bar
+  with `history.replaceState` so it is no longer copied with the URL or kept in history.
+  (The first request's Flask access-log line is server-side and unavoidable for that visit.)
+- **`Clear stored MPG and range totals` exists only on the web page.** ✅ Fixed
+  (2026-12-23): Settings → TRIP COMPUTER has the same destructive action behind a
+  confirmation dialog, posting `/api/mpg/reset`; the mimic mirrors the new row.
+- `androidx.car.app:app` bumped 1.4.0 → **1.7.0** (2026-12-23). Both flavours build and
+  lint clean; final judgement still belongs to the head unit.
+- **ISSUE-17 follow-up squeeze:** ✅ Fixed (2026-12-23). RPM and G-Force moved their bars
+  and calibration action into the dial column, leaving the full right-hand column for
+  the four readouts; the mimic's `.stat-column` now mirrors Java's 1 : 0.55 split, and
+  all tile captions/values fit at 700x367dp.
 
 Verified invariant, not a change: the twelve theme scheme ids and their accent/secondary
 seeds are byte-identical across `Palette.java`, `link_service.THEME_SCHEMES`, the ESP32
@@ -1765,24 +1778,37 @@ installs it and re-runs the unit; if you ever deploy by hand, do both.
 5. **ISSUE-12/15:** LED behaviour is settings, not `#define`s. The Pi is the single source
    of truth and serialises to the Nano; the Nano keeps reading CAN itself so the sub-
    millisecond path is untouched. See [LED_REVAMP_PLAN.md](LED_REVAMP_PLAN.md).
+6. **ISSUE-14/19 reverse (2026-12-23):** there is no reverse-gear signal. Reverse is a
+   **negative decoded speed while in gear**: the 0x201 field is `(speed + 100 km/h)` in
+   0.01 km/h units, so anything below the 100 km/h zero point is negative speed; a
+   signed two's-complement negative counts the same way. Any negative magnitude is kept
+   as negative (clamped to `-1` if it looks impossible) rather than discarded. A negative
+   speed with the neutral bit / `gear == 0` is neutral, not reverse. Displays use the
+   same fallback: `speed < 0 && gear != 0`.
+7. **ISSUE-22/09 driving surface (2026-12-23):** the HDMI route is retired (not used);
+   the only in-motion surface is the **MX5 Drive** templated flavour. Host-side
+   attribution rejection (`CAR.AUTH: isPackageAllowed = false`) is handled by the
+   Play-attributed system-installer helper (`InstallDriveActivity`) in the parked app;
+   `push-hardware.ps1` drives it and verifies `installerPackageName=com.android.vending`.
 
 ---
 
 ## Still open
 
-- **ISSUE-14:** find the real reverse signal. The sign of the `0x201` speed field does not
-  carry it on this car. The probe tool now diffs two captures offline
-  (`tools/can/reverse_probe.py diff park reverse`, no `python-can` needed) and picks the
-  byte that actually discriminates; what is missing is the one 8-second capture in each
-  state.
+- **ISSUE-14/19:** superseded by decision 6 (2026-12-23): reverse is negative decoded
+  speed while in gear, decoded from the 100 km/h offset field (or a signed negative),
+  with the sign preserved for any below-zero magnitude. Confirm on the car with the `REV:`
+  journal line, which prints `speed`, `raw` and `neutral` on every change.
 - **ISSUE-15 / 12:** ✅ **confirmed on the hardware (2026-10-30).** Every LED control was
   driven from the app's endpoint and checked against the strip's own `STATUS` line
   (`en`, `dim`, `mode`, `shift`, `hz`, ramp, plus `SELFTEST` / `IDENTIFY` / `DEMO`), and
   `shift=6800@11 Hz` came back after restarting both ends — the Pi logged
   `Restored 9 LED settings from led_settings.json` and re-sent them to a Nano that had
   just been reset by the port opening.
-- **ISSUE-09:** check the drive package on the head unit; a Play internal test track if the
-  host refuses sideloaded templated apps.
+- **ISSUE-09:** deploy with `push-hardware.ps1`, confirm the MX5 Drive Install/Update prompt
+  once, then check the drive tile on the head unit. If the host still refuses it, read
+  `CAR.AUTH|PlayGearheadService|GH\.` in logcat and confirm
+  `installerPackageName=com.android.vending` (no Play Console needed).
 - **ISSUE-04:** confirm the `0x201` byte-6 throttle layout with a pedal log.
 - **ISSUE-03 / 10:** ✅ *answered* — HS-CAN now transmits (`listen-only off` on `can1`,
   MS-CAN stays listen-only), the ECU answers `0x0F` and `0x10`, and the Android page's

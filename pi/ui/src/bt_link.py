@@ -130,6 +130,7 @@ class BtLink:
         self.retry_max = float(retry_max)
         self._stop = threading.Event()
         self._supervisor = None
+        self._lifecycle = threading.RLock()
         self._failures = {}     # transport name -> consecutive failed starts
         self._retry_at = {}     # transport name -> monotonic time of the next attempt
 
@@ -172,6 +173,7 @@ class BtLink:
         return started
 
     def _start_spp(self):
+        transport = None
         try:
             transport = self._spp_factory(
                 service=self.service, token=self.token,
@@ -190,12 +192,20 @@ class BtLink:
             logger.info("SPP link up: %s", self._spp.describe())
             return True
         except Exception as e:
+            # A start that raised after binding or spawning its accept thread must not be
+            # abandoned half-open: stop it so the next retry binds cleanly.
+            if transport is not None:
+                try:
+                    transport.stop()
+                except Exception:
+                    pass
             self.errors['spp'] = str(e)
             logger.debug("SPP link not started: %s", e)
             self._spp = None
             return False
 
     def _start_ble(self):
+        transport = None
         try:
             transport = self._ble_factory(
                 service=self.service, token=self.token,
@@ -209,6 +219,13 @@ class BtLink:
             logger.info("BLE link up: %s", self._ble.describe())
             return True
         except Exception as e:
+            # BleServer.start() may have left its registration thread running after a
+            # timeout; stop it before the supervisor tries again with a new object.
+            if transport is not None:
+                try:
+                    transport.stop()
+                except Exception:
+                    pass
             self.errors['ble'] = str(e)
             logger.debug("BLE link not started: %s", e)
             self._ble = None
@@ -248,44 +265,49 @@ class BtLink:
 
     def _ensure(self, name, start):
         """Bring one transport back if it is not up, honouring its backoff."""
-        field = '_' + name
-        transport = getattr(self, field)
+        with self._lifecycle:
+            field = '_' + name
+            transport = getattr(self, field)
 
-        if transport is not None and self._alive(transport):
-            self._failures[name] = 0
-            self._retry_at.pop(name, None)
-            return
+            if transport is not None and self._alive(transport):
+                self._failures[name] = 0
+                self._retry_at.pop(name, None)
+                return
 
-        now = time.monotonic()
-        if now < self._retry_at.get(name, 0.0):
-            return
+            if time.monotonic() < self._retry_at.get(name, 0.0):
+                return
 
-        if transport is not None:
-            # It started once and stopped: the radio was reset, bluetoothd restarted, or
-            # the accept loop raised. stop() clears the server's own thread handle, which
-            # is what makes the start() below actually reopen instead of returning early.
-            logger.warning("%s stopped; restarting it", name.upper())
-            try:
-                transport.stop()
-            except Exception as e:
-                logger.debug("stopping the dead %s transport failed: %s", name, e)
-            setattr(self, field, None)
+            if transport is not None:
+                # It started once and stopped: the radio was reset, bluetoothd restarted,
+                # or the accept loop raised. stop() clears the server's own thread handle,
+                # which is what makes the start() below actually reopen instead of
+                # returning early.
+                logger.warning("%s stopped; restarting it", name.upper())
+                try:
+                    transport.stop()
+                except Exception as e:
+                    logger.debug("stopping the dead %s transport failed: %s", name, e)
+                setattr(self, field, None)
 
-        if start():
-            self._failures[name] = 0
-            self._retry_at.pop(name, None)
-            return
+            if start():
+                self._failures[name] = 0
+                self._retry_at.pop(name, None)
+                return
 
-        count = self._failures.get(name, 0) + 1
-        self._failures[name] = count
-        delay = min(self.retry_initial * (2 ** min(count - 1, 6)), self.retry_max)
-        self._retry_at[name] = now + delay
-        if count == 1:
-            logger.warning("%s is not up (%s); retrying with backoff from %.0fs",
-                           name.upper(), self.errors.get(name), delay)
-        else:
-            logger.info("%s still not up (attempt %d); next try in %.0fs",
-                        name.upper(), count, delay)
+            count = self._failures.get(name, 0) + 1
+            self._failures[name] = count
+            delay = min(self.retry_initial * (2 ** min(count - 1, 6)), self.retry_max)
+            # Measure the backoff from when the attempt finished, not when it began: a
+            # BLE start can block for up to 75 s waiting for an advertisement, and using
+            # the old timestamp made the next retry already overdue (an immediate retry
+            # loop instead of the intended pause).
+            self._retry_at[name] = time.monotonic() + delay
+            if count == 1:
+                logger.warning("%s is not up (%s); retrying with backoff from %.0fs",
+                               name.upper(), self.errors.get(name), delay)
+            else:
+                logger.info("%s still not up (attempt %d); next try in %.0fs",
+                            name.upper(), count, delay)
 
     def stop(self):
         self._stop.set()

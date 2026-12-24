@@ -127,9 +127,17 @@ window.MX5_TOKENS = {
     "S2": 4,
     "S3": 6,
     "S4": 8,
-    "S5": 12
+    "S5": 12,
+    "S6": 16,
+    "S7": 20
   },
   "type": {
+    "PHONE_TYPE_BODY": 13.0,
+    "PHONE_TYPE_DISPLAY": 30.0,
+    "PHONE_TYPE_EYEBROW": 9.0,
+    "PHONE_TYPE_LABEL": 11.0,
+    "PHONE_TYPE_TITLE": 18.0,
+    "PHONE_TYPE_VALUE": 34.0,
     "TRACK_CAPS": 0.12,
     "TYPE_BODY": 11.0,
     "TYPE_DISPLAY": 19.0,

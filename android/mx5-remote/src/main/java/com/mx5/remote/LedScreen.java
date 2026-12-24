@@ -1,17 +1,19 @@
 package com.mx5.remote;
 
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 
 /**
@@ -37,16 +39,9 @@ public class LedScreen extends Screen {
     private static final int[] MODE_VALUES = {0, 1};
 
     /**
-     * The colors a ramp stop can take.
-     *
-     * Deliberately a short fixed list rather than a hue wheel: the strip is 8-bit color,
-     * and a driver has no business picking a hue at 70 mph.
+     * Where each of the six stops sits between "Start RPM" and "Full at", as a fraction
+     * of that span. The first stop is the start RPM and the last is the full RPM.
      */
-    private static final String[] SWATCHES = {
-            "0000ff", "00c1c1", "00dcff", "00d700", "ffd500", "ff8000", "ff0000", "ffffff"
-    };
-
-    /** Where each of the six stops sits along the rev range, as a fraction of "full at". */
     private static final float[] STOP_FRACTIONS = {0f, 0.21f, 0.41f, 0.66f, 0.85f, 1f};
 
     /**
@@ -59,6 +54,7 @@ public class LedScreen extends Screen {
     private static final String[] DEFAULT_COLOURS =
             {"0000ff", "00dcff", "00d700", "ffd500", "ff8000", "ff0000"};
 
+    private static final int DEFAULT_START_RPM = 0;
     private static final int DEFAULT_FULL_RPM = 6800;
 
     private static final String PREF_FOLLOW_THEME = "led_follow_theme";
@@ -68,15 +64,16 @@ public class LedScreen extends Screen {
     private Ui.Panel panel;
 
     private Ui.Pill enabled, followTheme, shiftOn;
-    private SliderRow brightness, fullAt, shiftRpm, shiftHz;
+    private SliderRow brightness, startRpmSlider, fullAt, shiftRpm, shiftHz;
     private Chips sequence, colorMode;
     private final Swatches[] stopSwatches = new Swatches[6];
     private Swatches shiftColour;
 
     private TextView diagnostics, diagnostics2;
 
-    /** The six stop colors as rrggbb, and the rpm the strip is completely full at. */
+    /** The six stop colors as rrggbb, and the rpm range the ramp covers. */
     private final String[] stopColours = DEFAULT_COLOURS.clone();
+    private int startRpm = DEFAULT_START_RPM;
     private int fullRpm = DEFAULT_FULL_RPM;
     private String shiftHex = "ff0000";
 
@@ -152,17 +149,32 @@ public class LedScreen extends Screen {
         });
         left.addView(pillRow(c, p, "Follow theme", followTheme));
 
-        // "Full at" is the RPM scale the owner asked for: the engine speed at which the
-        // strip is completely lit. Lowering it makes every LED cover fewer revs, which is
-        // what makes the bar feel quicker as well as more granular.
+        // "Start RPM" is where the bar begins: below it the strip is dark, at it the first
+        // LED lights. 0 keeps the original behaviour (idle marker from 0 rpm up).
+        startRpmSlider = new SliderRow(c, p, "Start RPM", 0, 7900, 100, DEFAULT_START_RPM,
+                " rpm", p.accent, v -> {
+                    startRpm = v;
+                    if (startRpm >= fullRpm) {
+                        fullRpm = Math.min(8000, startRpm + 100);
+                        fullAt.setValue(fullRpm);
+                    }
+                }).onRelease(this::pushRamp);
+        left.addView(startRpmSlider);
+
+        // "Full at" is the engine speed at which the strip is completely lit.
         fullAt = new SliderRow(c, p, "Full at", 2000, 8000, 100, DEFAULT_FULL_RPM, " rpm",
-                p.primary, v -> fullRpm = v)
-                .onRelease(this::pushRamp);
+                p.primary, v -> {
+                    fullRpm = v;
+                    if (startRpm >= fullRpm) {
+                        startRpm = Math.max(0, fullRpm - 100);
+                        startRpmSlider.setValue(startRpm);
+                    }
+                }).onRelease(this::pushRamp);
         left.addView(fullAt);
 
         for (int i = 0; i < stopSwatches.length; i++) {
             final int index = i;
-            stopSwatches[i] = new Swatches(c, p, SWATCHES, stopColours[i],
+            stopSwatches[i] = new Swatches(c, p, stopLabel(i) + " color", stopColours[i],
                     v -> {
                         stopColours[index] = v;
                         stopEditingLocally(c);
@@ -195,7 +207,7 @@ public class LedScreen extends Screen {
                 .onRelease(() -> push("led_shift_hz", shiftHz.value()));
         right.addView(shiftHz);
 
-        shiftColour = new Swatches(c, p, SWATCHES, shiftHex, v -> {
+        shiftColour = new Swatches(c, p, "Shift light color", shiftHex, v -> {
             shiftHex = v;
             // Same rule as a ramp stop: a hand-picked color means the theme no longer owns
             // the strip, or the next scheme change would silently overwrite it.
@@ -275,9 +287,10 @@ public class LedScreen extends Screen {
         diagnostics.setTextColor(color);
         diagnostics2.setText(led == null || !led.connected
                 ? "No status from the Nano"
-                : String.format(Locale.US, "%d fps \u00b7 last %s \u00b7 full %d rpm \u00b7 %d Hz",
+                : String.format(Locale.US,
+                        "%d fps \u00b7 last %s \u00b7 start %d \u00b7 full %d rpm \u00b7 %d Hz",
                         led.fps, led.lastId.isEmpty() ? "--" : led.lastId,
-                        led.fullRpm, led.shiftHz));
+                        led.startRpm, led.fullRpm, led.shiftHz));
     }
 
     @Override
@@ -310,7 +323,7 @@ public class LedScreen extends Screen {
         applyRamp(s.optString("led_ramp", ""));
     }
 
-    /** Parse "<rpm>:<rrggbb>,..." back into the six stop colors and the full-at rpm. */
+    /** Parse "<rpm>:<rrggbb>,..." back into colors, start RPM and full RPM. */
     private void applyRamp(String ramp) {
         if (ramp == null || ramp.isEmpty()) {
             return;
@@ -326,19 +339,43 @@ public class LedScreen extends Screen {
                 continue;
             }
             String color = parts[i].substring(colon + 1).trim().toLowerCase(Locale.US);
-            if (color.length() == 6) {
+            if (color.matches("[0-9a-f]{6}")) {
                 stopColours[i] = color;
-                stopSwatches[i].select(color);
+                if (stopSwatches[i] != null) {
+                    stopSwatches[i].select(color);
+                }
             }
         }
+        int newFull = fullRpm;
+        int newStart = startRpm;
         try {
-            int last = Integer.parseInt(parts[n - 1].substring(0, parts[n - 1].indexOf(':')));
+            int lastColon = parts[n - 1].indexOf(':');
+            int last = Integer.parseInt(parts[n - 1].substring(0, lastColon));
             if (last >= 2000 && last <= 8000) {
-                fullRpm = last;
-                fullAt.setValue(last);
+                newFull = last;
             }
         } catch (RuntimeException ignored) {
             // A malformed ramp leaves the previous scale alone rather than zeroing it.
+        }
+        try {
+            int firstColon = parts[0].indexOf(':');
+            int first = Integer.parseInt(parts[0].substring(0, firstColon));
+            if (first >= 0 && first <= 7900 && first < newFull) {
+                newStart = first;
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the previous start when the first stop is malformed.
+        }
+        if (newStart >= newFull) {
+            newStart = Math.max(0, newFull - 100);
+        }
+        fullRpm = newFull;
+        startRpm = newStart;
+        if (fullAt != null) {
+            fullAt.setValue(fullRpm);
+        }
+        if (startRpmSlider != null) {
+            startRpmSlider.setValue(startRpm);
         }
     }
 
@@ -359,16 +396,21 @@ public class LedScreen extends Screen {
         return c.getSharedPreferences("mx5", Context.MODE_PRIVATE);
     }
 
-    /** Build the six stops and send them as one RAMP:, with "full at" as the last stop. */
+    /** Build the six stops and send them as one RAMP:, start RPM first, full RPM last. */
     private void pushRamp() {
+        if (startRpm >= fullRpm) {
+            startRpm = Math.max(0, fullRpm - 100);
+        }
+        int span = fullRpm - startRpm;
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < stopColours.length; i++) {
-            int rpm = Math.round(fullRpm * STOP_FRACTIONS[i] / 100f) * 100;
-            if (i == stopColours.length - 1) {
+            int rpm;
+            if (i == 0) {
+                rpm = startRpm;
+            } else if (i == stopColours.length - 1) {
                 rpm = fullRpm;
-            }
-            if (i > 0 && rpm <= 0) {
-                rpm = 100;
+            } else {
+                rpm = Math.round((startRpm + span * STOP_FRACTIONS[i]) / 100f) * 100;
             }
             if (i > 0) {
                 sb.append(',');
@@ -418,9 +460,10 @@ public class LedScreen extends Screen {
     }
 
     private static TextView sectionLabel(Context c, Palette p, String text) {
-        TextView t = Ui.caps(c, 9f, p.textDim);
+        TextView t = Ui.caps(c, Ui.eyebrow(c), p.primary);
+        t.setLetterSpacing(0.16f);
         t.setText(text);
-        t.setPadding(0, Ui.dp(c, 10), 0, Ui.dp(c, 4));
+        t.setPadding(0, Ui.dp(c, Ui.S5), 0, Ui.dp(c, Ui.S2));
         return t;
     }
 
@@ -438,8 +481,8 @@ public class LedScreen extends Screen {
 
     private static LinearLayout pillRow(Context c, Palette p, String label, Ui.Pill pill) {
         LinearLayout r = Ui.row(c);
-        r.setPadding(0, Ui.dp(c, 6), 0, 0);
-        TextView t = Ui.label(c, 11f, p.text);
+        r.setPadding(0, Ui.dp(c, Ui.S3), 0, 0);
+        TextView t = Ui.label(c, Ui.body(c), p.text);
         t.setText(label);
         r.addView(t);
         r.addView(Ui.gap(c));
@@ -451,9 +494,9 @@ public class LedScreen extends Screen {
         LinearLayout r = Ui.row(c);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(0, Ui.dp(c, 2), 0, 0);
-        TextView t = Ui.caps(c, 8f, p.textDim);
+        TextView t = Ui.caps(c, Ui.eyebrow(c), p.textDim);
         t.setText(label);
-        t.setMinWidth(Ui.dp(c, 52));
+        t.setMinWidth(Ui.dp(c, 62));
         r.addView(t);
         r.addView(swatches, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -461,109 +504,177 @@ public class LedScreen extends Screen {
     }
 
     private static TextView actionButton(Context c, Palette p, String label, Runnable action) {
-        TextView b = Ui.label(c, 10f, p.text);
+        TextView b = Ui.label(c, Ui.labelSize(c), p.text);
         b.setText(label);
         b.setTypeface(Ui.bold());
         b.setGravity(Gravity.CENTER);
-        b.setPadding(Ui.dp(c, 6), Ui.dp(c, 11), Ui.dp(c, 6), Ui.dp(c, 11));
-        b.setBackground(Ui.rounded(c, p.tile, 8f));
+        b.setPadding(Ui.dp(c, 8), Ui.dp(c, 11), Ui.dp(c, 8), Ui.dp(c, 11));
+        b.setBackground(Ui.glassCard(c, p, 12f));
         b.setClickable(true);
         b.setFocusable(true);
         b.setOnClickListener(v -> action.run());
         return b;
     }
 
-    /** A row of fixed color choices; the picked one keeps a ring so it reads as selected. */
+    /**
+     * A color control: shows the current RGB value and opens an HSV picker on tap.
+     *
+     * It replaces the old fixed eight-dot swatch row. Any hue, saturation and per-stop
+     * brightness can now be chosen; the strip's top Brightness slider remains the master
+     * global scale on top of the per-stop values.
+     */
     static class Swatches extends LinearLayout {
 
         private final Palette palette;
-        private final String[] colors;
-        private final List<View> dots = new ArrayList<>();
+        private final View chip;
+        private final TextView hexLabel;
+        private final String title;
         private final ScreenHostCallback onPick;
-        /** A colour that is not one of the presets - a theme's own, say. */
-        private final View extra;
         private String selected;
-        private String extraHex;
 
-        Swatches(Context c, Palette p, String[] colors, String selected,
+        Swatches(Context c, Palette p, String title, String selected,
                  ScreenHostCallback onPick) {
             super(c);
             this.palette = p;
-            this.colors = colors;
+            this.title = title;
             this.onPick = onPick;
             setOrientation(HORIZONTAL);
             setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(Ui.dp(c, 5), Ui.dp(c, 4), Ui.dp(c, 8), Ui.dp(c, 4));
+            setBackground(Ui.glassCard(c, p, 12f));
+            setClickable(true);
+            setFocusable(true);
 
-            for (String hex : colors) {
-                final String value = hex;
-                View dot = new View(c);
-                dot.setClickable(true);
-                dot.setFocusable(true);
-                dot.setOnClickListener(v -> {
-                    select(value);
-                    onPick.onPick(value);
-                });
-                addView(dot, dotParams(c));
-                dots.add(dot);
-            }
+            chip = new View(c);
+            LinearLayout.LayoutParams chipLp =
+                    new LinearLayout.LayoutParams(Ui.dp(c, 22), Ui.dp(c, 22));
+            chipLp.setMargins(0, 0, Ui.dp(c, 8), 0);
+            addView(chip, chipLp);
 
-            // A colour that is not one of the eight presets still has to be visible, or the
-            // row reads as "nothing chosen" while the strip is using something else. That
-            // can only come from a ramp stored before the colours became fixed, so this
-            // ninth dot is a compatibility path rather than the normal case.
-            extra = new View(c);
-            extra.setClickable(true);
-            extra.setFocusable(true);
-            extra.setVisibility(GONE);
-            extra.setOnClickListener(v -> {
-                if (extraHex != null) {
-                    select(extraHex);
-                    onPick.onPick(extraHex);
-                }
-            });
-            addView(extra, dotParams(c));
+            hexLabel = Ui.label(c, Ui.labelSize(c), p.text);
+            hexLabel.setTypeface(Typeface.MONOSPACE);
+            addView(hexLabel);
+
+            setOnClickListener(v -> showColorPicker(getContext(), palette, this.title,
+                    this.selected, hex -> {
+                        select(hex);
+                        this.onPick.onPick(hex);
+                    }));
             select(selected);
         }
 
-        private static LinearLayout.LayoutParams dotParams(Context c) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(c, 18), 1f);
-            lp.setMargins(Ui.dp(c, 2), 0, Ui.dp(c, 2), 0);
-            return lp;
-        }
-
-        /** Highlight this color. An unknown color becomes the extra dot rather than lying. */
+        /** Show this color; any rrggbb is accepted, not just the old preset list. */
         void select(String hex) {
-            selected = hex == null ? null : hex.toLowerCase(Locale.US);
-            boolean preset = false;
-            for (int i = 0; i < dots.size(); i++) {
-                boolean on = colors[i].equalsIgnoreCase(selected);
-                preset = preset || on;
-                dots.get(i).setBackground(ring(colorOf(colors[i]), on));
+            selected = normalizeHex(hex);
+            int color = colorOf(selected);
+            GradientDrawable bg = Ui.rounded(getContext(), color, 5f);
+            bg.setStroke(Ui.dp(getContext(), 2), palette.text);
+            chip.setBackground(bg);
+            hexLabel.setText("#" + selected.toUpperCase(Locale.US));
+            hexLabel.setTextColor(palette.text);
+        }
+    }
+
+    /** Small callback used by the HSV slider rows so no Java functional types are needed. */
+    interface IntSetter {
+        void set(int value);
+    }
+
+    private static void addColorSlider(Context c, Palette p, LinearLayout box, String name,
+                                       int max, int initial, String suffix, IntSetter setter) {
+        final TextView label = Ui.label(c, 11f, p.text);
+        final SeekBar bar = new SeekBar(c);
+        bar.setMax(max);
+        bar.setProgress(Math.max(0, Math.min(max, initial)));
+        final String prefix = name + ": ";
+        final Runnable sync = () -> label.setText(prefix + bar.getProgress() + suffix);
+        sync.run();
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                sync.run();
+                setter.set(progress);
             }
-            extraHex = preset || selected == null ? null : selected;
-            if (extraHex == null) {
-                extra.setVisibility(GONE);
-            } else {
-                extra.setBackground(ring(colorOf(extraHex), true));
-                extra.setVisibility(VISIBLE);
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+        box.addView(label);
+        box.addView(bar);
+    }
+
+    /** Hue 0-360, Saturation 0-100, Brightness 0-100 -> any RGB color for one ramp stop. */
+    private static void showColorPicker(Context c, Palette p, String title, String initialHex,
+                                        ScreenHostCallback onPick) {
+        int initial = colorOf(normalizeHex(initialHex));
+        float[] hsv = new float[3];
+        Color.colorToHSV(initial, hsv);
+        final int[] vals = {
+                Math.round(hsv[0]),
+                Math.round(hsv[1] * 100f),
+                Math.round(hsv[2] * 100f)
+        };
+        final String[] chosen = {normalizeHex(initialHex)};
+
+        LinearLayout box = Ui.column(c);
+        box.setPadding(Ui.dp(c, 18), Ui.dp(c, 10), Ui.dp(c, 18), Ui.dp(c, 4));
+        final View preview = new View(c);
+        box.addView(preview, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(c, 44)));
+        final TextView hexLabel = Ui.label(c, 12f, p.text);
+        hexLabel.setTypeface(Typeface.MONOSPACE);
+        hexLabel.setPadding(0, Ui.dp(c, 8), 0, Ui.dp(c, 4));
+        box.addView(hexLabel);
+
+        final Runnable refresh = () -> {
+            int color = Color.HSVToColor(new float[]{
+                    (vals[0] % 360) / 360f, vals[1] / 100f, vals[2] / 100f});
+            chosen[0] = String.format(Locale.US, "%06x", color & 0xFFFFFF);
+            preview.setBackground(Ui.rounded(c, 0xFF000000 | color, 8f));
+            hexLabel.setText("#" + chosen[0].toUpperCase(Locale.US));
+        };
+        addColorSlider(c, p, box, "Hue", 360, vals[0], "\u00b0", v -> {
+            vals[0] = v;
+            refresh.run();
+        });
+        addColorSlider(c, p, box, "Saturation", 100, vals[1], "%", v -> {
+            vals[1] = v;
+            refresh.run();
+        });
+        addColorSlider(c, p, box, "Brightness", 100, vals[2], "%", v -> {
+            vals[2] = v;
+            refresh.run();
+        });
+        refresh.run();
+
+        new AlertDialog.Builder(c)
+                .setTitle(title)
+                .setView(box)
+                .setPositiveButton("Set", (d, w) -> onPick.onPick(chosen[0]))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private static String normalizeHex(String hex) {
+        if (hex != null) {
+            String s = hex.trim().toLowerCase(Locale.US);
+            if (s.matches("[0-9a-f]{6}")) {
+                return s;
             }
         }
+        return "000000";
+    }
 
-        private android.graphics.drawable.GradientDrawable ring(int color, boolean on) {
-            android.graphics.drawable.GradientDrawable bg =
-                    Ui.rounded(getContext(), color, 5f);
-            if (on) {
-                bg.setStroke(Ui.dp(getContext(), 2), palette.text);
-            }
-            return bg;
-        }
-
-        private static int colorOf(String hex) {
-            try {
-                return 0xFF000000 | Integer.parseInt(hex, 16);
-            } catch (NumberFormatException e) {
-                return 0xFF808080;
-            }
+    private static int colorOf(String hex) {
+        try {
+            return 0xFF000000 | Integer.parseInt(hex, 16);
+        } catch (NumberFormatException e) {
+            return 0xFF808080;
         }
     }
 

@@ -169,10 +169,19 @@ class BleServer:
         self._thread.start()
 
         if not self._ready.wait(timeout):
+            # Do not leave the registration thread retrying in the background after
+            # start() has already reported failure: the next attempt would create a
+            # second peripheral and the abandoned one could still register later.
+            self.stop()
             raise RuntimeError(
                 'The BLE transport did not finish registering within %ss' % timeout)
         if self._start_error is not None:
-            raise self._start_error
+            error = self._start_error
+            self.stop()
+            raise error
+        if self._stop.is_set():
+            self.stop()
+            raise RuntimeError('The BLE transport was stopped while starting')
 
     def stop(self):
         self._stop.set()
@@ -208,6 +217,8 @@ class BleServer:
             self._loop = None
 
     async def _main(self):
+        if self._stop.is_set():
+            raise RuntimeError('The BLE transport was stopped before registration')
         self._server = BlessServer(name=self.name, loop=self._loop)
         self._server.write_request_func = self._on_write
         self._server.read_request_func = self._on_read
@@ -255,6 +266,8 @@ class BleServer:
         RETRY_SEC = 5
         last_error = None
         for attempt in range(1, ATTEMPTS + 1):
+            if self._stop.is_set():
+                raise RuntimeError('The BLE transport was stopped during registration')
             try:
                 await self._server.start()
                 last_error = None
@@ -265,7 +278,14 @@ class BleServer:
                     "BLE advertisement registration attempt %d/%d failed: %s",
                     attempt, ATTEMPTS, e)
                 if attempt < ATTEMPTS:
-                    await asyncio.sleep(RETRY_SEC)
+                    # Sleep in short slices so stop() is noticed promptly instead of
+                    # waiting up to five seconds and registering an abandoned transport.
+                    deadline = self._loop.time() + RETRY_SEC
+                    while self._loop.time() < deadline:
+                        if self._stop.is_set():
+                            raise RuntimeError(
+                                'The BLE transport was stopped during registration')
+                        await asyncio.sleep(0.1)
 
         if last_error is not None:
             raise last_error

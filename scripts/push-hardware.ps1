@@ -1,22 +1,29 @@
-<#
+﻿<#
 .SYNOPSIS
     Pushes the current repository state onto every MX5-Telemetry device.
 
 .DESCRIPTION
-    One command that gets your changes onto the car:
+    One command that gets your changes onto the car. Android runs in parallel with a
+    single remote SSH transaction:
 
-        android  build both MX5 Remote flavors (parked + drive) and `adb install -r`
-                 them on the phone that is plugged in (USB or `adb connect`).
+        android  build both MX5 Remote flavors. Parked installs with fastdeploy; Drive
+                 goes through the parked app's system-installer helper with Google Play
+                 attribution (confirm the normal Android Install/Update prompt once) so
+                 Android Auto accepts the templated app without a Play Console track.
         arduino  build and upload the Nano LED firmware over local USB. If no Nano is
-                 plugged into this PC, pass -RemoteArduino to flash the one wired to
-                 the Pi instead.
-        esp32    build and upload the round-display firmware on the Pi (the ESP32 is
-                 permanently wired to the Pi's USB).
-        pi       `git pull` on the Pi and restart mx5-display.service.
+                 plugged into this PC, it automatically flashes the one wired to the Pi
+                 instead (-RemoteArduino forces that).
+        esp32    build and upload the round-display firmware via the Pi's USB.
+        pi       `git pull` once on the Pi, install current service units/CAN script,
+                 build before stopping, stop the display once, flash the selected
+                 firmware, restart display + bt-agent + CAN once, then verify the
+                 Bluetooth link is ready (adapter class/name, SDP, BLE advertising).
 
-    The Pi and the ESP32 are updated from GitHub, so any uncommitted work is
-    committed and pushed first (disable with -NoGit, override the message with
-    -CommitMessage).
+    The Pi and the ESP32 are updated from GitHub, so uncommitted work is committed and
+    pushed first (disable with -NoGit, override the message with -CommitMessage).
+    -NoGit never commits or pushes: remote targets are refused unless the tree is clean
+    and HEAD matches origin/<branch>. Android-only (-Targets android -NoGit) still works
+    from a dirty tree for fast local iteration.
 
     Only components whose sources changed since the last successful push are
     reflashed. That bookkeeping lives in .push-state.json (gitignored). Use -Force
@@ -38,8 +45,10 @@
     areas that changed.
 
 .PARAMETER NoGit
-    Do not commit or push. Note that the Pi and ESP32 are updated through git, so
-    with -NoGit they only ever receive commits that are already on origin.
+    Do not commit or push. Remote targets (Pi/ESP32/remote Nano) need the working tree
+    clean and HEAD equal to origin/<branch>; otherwise they are refused. Android-only
+    may run with a dirty tree and records a `dirty` state so the next clean deploy
+    reinstalls it.
 
 .PARAMETER AdbSerial
     Target a specific phone when several are attached (`adb devices` serial).
@@ -50,6 +59,9 @@
 .PARAMETER RemoteArduino
     Flash the Arduino through the Pi (/dev/ttyUSB0) instead of the local USB port.
     Also used automatically when no local Nano is detected.
+
+.PARAMETER RemoteArduinoPort
+    Serial port of the Nano on the Pi when flashing remotely. Default /dev/ttyUSB0.
 
 .PARAMETER Esp32Port
     Serial port of the ESP32 on the Pi. Default /dev/ttyACM0.
@@ -91,10 +103,16 @@ param(
     [string]$AdbSerial,
     [string]$ArduinoPort,
     [switch]$RemoteArduino,
+    [string]$RemoteArduinoPort = '/dev/ttyUSB0',
     [string]$Esp32Port = '/dev/ttyACM0',
     [switch]$InstallPiDeps,
     [switch]$Force,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$NoParallel,
+    # Internal: child worker already had its plan decided by the parent.
+    [switch]$SkipGitSync,
+    [switch]$StrictAndroid,
+    [string]$ResultFile
 )
 
 $ErrorActionPreference = 'Continue'
@@ -123,6 +141,7 @@ $script:Status   = [ordered]@{}
 $script:PiTarget = $null
 $script:PiUnreachable = $false
 $script:NeedsRemote   = $false
+$script:NoGitDirty    = $false
 
 # ---------------------------------------------------------------------------
 # Output helpers
@@ -213,6 +232,20 @@ function Invoke-Ssh {
     $code = $LASTEXITCODE
     foreach ($line in @($output)) { Write-Host "    $line" -ForegroundColor DarkGray }
     return $code
+}
+
+function Invoke-SshCapture {
+    # Runs a command on the Pi and returns both its output and exit code.
+    param([Parameter(Mandatory)][string]$Command)
+
+    Write-Cmd "ssh $script:PiTarget `"$Command`""
+    if ($DryRun) { return [pscustomobject]@{ Code = 0; Output = @() } }
+
+    $sshArgs = Get-SshArgs
+    $output = @(& ssh @sshArgs $script:PiTarget $Command 2>&1)
+    $code = $LASTEXITCODE
+    foreach ($line in $output) { Write-Host "    $line" -ForegroundColor DarkGray }
+    return [pscustomobject]@{ Code = $code; Output = $output }
 }
 
 # ---------------------------------------------------------------------------
@@ -393,6 +426,7 @@ function Invoke-GitSync {
         return $null
     }
     $porcelain = @($st.Output | Where-Object { "$_" -match '\S' })
+    $script:NoGitDirty = [bool]($NoGit -and $porcelain.Count -gt 0)
 
     if ($porcelain.Count -gt 0) {
         $areas = Get-ChangedAreas $porcelain
@@ -406,7 +440,8 @@ function Invoke-GitSync {
 
         if ($NoGit) {
             if ($script:NeedsRemote) {
-                Write-Warn "Working tree is dirty and -NoGit was used; the Pi/ESP32 will only see commits already on origin."
+                Write-Fail "Working tree is dirty and -NoGit was used with remote targets: the Pi only pulls committed code from origin and cannot see local changes. Commit and push first, or run Android-only with -NoGit."
+                return $null
             }
             else {
                 Write-Info 'Working tree changes stay local (-NoGit).'
@@ -432,6 +467,20 @@ function Invoke-GitSync {
     }
     else {
         Write-Info 'Working tree is clean.'
+    }
+
+    if ($NoGit -and $script:NeedsRemote) {
+        # Clean tree is not enough: if HEAD has unpushed commits, the Pi's `git pull`
+        # would silently deploy a different commit than the one this plan measured.
+        $branchName = Get-CurrentBranch
+        $localSha = Get-HeadSha
+        $remote = Invoke-Git @('rev-parse', '--verify', '--quiet', "origin/$branchName")
+        $remoteSha = if ($remote.Code -eq 0 -and $remote.Output.Count -gt 0) { ("$($remote.Output[0])").Trim() } else { '' }
+        if (-not $localSha -or -not $remoteSha -or $remoteSha -ne $localSha) {
+            Write-Fail "-NoGit: HEAD is not the commit on origin/$branchName (local $($localSha -replace '(.{7}).*','$1'), origin $($remoteSha -replace '(.{7}).*','$1')). The Pi would deploy different code. Push first or drop -NoGit."
+            return $null
+        }
+        Write-Info "-NoGit: HEAD $($localSha.Substring(0, [Math]::Min(7, $localSha.Length))) is already on origin/$branchName; remote will deploy that commit."
     }
 
     if (-not $NoGit) {
@@ -519,6 +568,9 @@ function Test-ComponentChanged {
         $lastSha = $State.$Component.sha
     }
     if (-not $lastSha) { return $true }
+    # A dirty -NoGit local build is never a clean commit; force the next clean deploy
+    # to reinstall rather than trusting stale state.
+    if ($lastSha -eq 'dirty') { return $true }
 
     $exists = Invoke-Git @('rev-parse', '--verify', '--quiet', "$lastSha^{commit}")
     if ($exists.Code -ne 0) { return $true }
@@ -539,27 +591,66 @@ function Set-ComponentDeployed {
 # ---------------------------------------------------------------------------
 # Pi connectivity
 # ---------------------------------------------------------------------------
+function Test-TcpPortFast {
+    param([string]$HostName, [int]$Port = 22, [int]$TimeoutMs = 900)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $ar = $client.BeginConnect($HostName, $Port, $null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) { return $false }
+        $client.EndConnect($ar)
+        return $true
+    }
+    catch { return $false }
+    finally { try { $client.Close() } catch { } }
+}
+
 function Resolve-PiTarget {
     if ($script:PiTarget) { return $script:PiTarget }
     if ($script:PiUnreachable) { return $null }
 
     $candidates = New-Object System.Collections.ArrayList
-    foreach ($c in @($PiHost, $env:PI_HOST, 'mx5pi.local', '192.168.1.23', '10.62.26.67')) {
-        if ($c -and -not $candidates.Contains($c)) { [void]$candidates.Add($c) }
+    if ($PiHost) {
+        [void]$candidates.Add($PiHost)
+    }
+    else {
+        foreach ($c in @($env:PI_HOST, '192.168.1.23', 'mx5pi.local', '10.62.26.67')) {
+            if ($c -and -not $candidates.Contains($c)) { [void]$candidates.Add($c) }
+        }
     }
 
     if ($DryRun) {
-        $script:PiTarget = "$PiUser@$($candidates[0])"
+        $first = "$($candidates[0])"
+        $script:PiTarget = if ($first -match '@') { $first } else { "$PiUser@$first" }
         Write-Info "Dry run: assuming Pi at $script:PiTarget"
         return $script:PiTarget
     }
 
+    # Accept both `host` and `user@host` in -PiHost / PI_HOST.
+    $endpoints = @($candidates | ForEach-Object {
+        $text = "$_"
+        if ($text -match '^([^@]+)@(.+)$') {
+            [pscustomobject]@{ HostName = $Matches[2]; Target = $text; Label = $text }
+        }
+        else {
+            [pscustomobject]@{ HostName = $text; Target = "$PiUser@$text"; Label = $text }
+        }
+    })
+
+    # A dead address with ssh ConnectTimeout=8 used to cost 8 seconds before the
+    # next candidate was tried. A sub-second TCP probe filters those out first.
+    $reachable = @($endpoints | Where-Object { Test-TcpPortFast -HostName $_.HostName -Port 22 })
+    if ($reachable.Count -eq 0) {
+        Write-Warn "No SSH port open on: $($endpoints.Label -join ', ')"
+        $script:PiUnreachable = $true
+        return $null
+    }
+
     $sshArgs = Get-SshArgs
-    foreach ($c in $candidates) {
-        Write-Info "Probing $c ..."
-        $null = & ssh @sshArgs "$PiUser@$c" 'echo ok' 2>&1
+    foreach ($c in $reachable) {
+        Write-Info "Probing $($c.Label) ..."
+        $null = & ssh @sshArgs $c.Target 'echo ok' 2>&1
         if ($LASTEXITCODE -eq 0) {
-            $script:PiTarget = "$PiUser@$c"
+            $script:PiTarget = $c.Target
             Write-Ok "Pi reachable at $script:PiTarget"
             return $script:PiTarget
         }
@@ -571,8 +662,74 @@ function Resolve-PiTarget {
 # ---------------------------------------------------------------------------
 # Device phases
 # ---------------------------------------------------------------------------
+function Install-DriveWithPlayAttribution {
+    <#
+        Android Auto refuses a Car App Library app whose install source is not
+        Google Play (CAR.AUTH isPackageAllowed=false), and the developer "Unknown
+        sources" toggle does not cover templated apps. A normal adb install is
+        recorded as com.android.shell.
+
+        The parked app ships a tiny helper (InstallDriveActivity) that hands the
+        APK to the phone's system package installer with Play attribution. adb
+        stages the APK, launches that helper, and waits for the user to confirm
+        the normal Android install/update prompt once.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Adb,
+        [string[]]$AdbPrefix = @(),
+        [Parameter(Mandatory)][string]$ApkPath
+    )
+
+    $pkg = 'com.mx5.remote.drive'
+    $staged = '/sdcard/Android/data/com.mx5.remote/files/install/mx5-drive.apk'
+
+    if ($DryRun) {
+        Write-Cmd "adb push $ApkPath $staged"
+        Write-Cmd 'adb shell am start -n com.mx5.remote/.InstallDriveActivity  # confirms Play-attributed install on the phone'
+        return $true
+    }
+
+    $dumpBefore = @(& $Adb @($AdbPrefix + @('shell', 'dumpsys', 'package', $pkg)) 2>&1) -join "`n"
+    $m = [regex]::Match($dumpBefore, 'lastUpdateTime=([^\r\n]+)')
+    $oldUpdate = if ($m.Success) { $m.Groups[1].Value.Trim() } else { '' }
+
+    Write-Info 'Staging MX5 Drive for the system installer (Play install attribution)'
+    $null = & $Adb @($AdbPrefix + @('shell', 'mkdir', '-p', '/sdcard/Android/data/com.mx5.remote/files/install')) 2>&1
+    $null = & $Adb @($AdbPrefix + @('shell', 'appops', 'set', 'com.mx5.remote', 'REQUEST_INSTALL_PACKAGES', 'allow')) 2>&1
+    $pushOut = @(& $Adb @($AdbPrefix + @('push', $ApkPath, $staged)) 2>&1) -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "Could not stage MX5 Drive: $pushOut"
+        return $false
+    }
+
+    $launchOut = @(& $Adb @($AdbPrefix + @('shell', 'am', 'start', '-n', 'com.mx5.remote/.InstallDriveActivity')) 2>&1) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $launchOut -match 'Error:') {
+        Write-Warn "Could not launch the MX5 Drive installer helper: $launchOut"
+        return $false
+    }
+
+    Write-Info 'Tap Install/Update on the phone to finish MX5 Drive (Play-attributed install)...'
+    $deadline = (Get-Date).AddSeconds(180)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        $dump = @(& $Adb @($AdbPrefix + @('shell', 'dumpsys', 'package', $pkg)) 2>&1) -join "`n"
+        $mLast = [regex]::Match($dump, 'lastUpdateTime=([^\r\n]+)')
+        $last = if ($mLast.Success) { $mLast.Groups[1].Value.Trim() } else { '' }
+        $installer = [regex]::Match($dump, 'installerPackageName=([^\r\n]+)')
+        $inst = if ($installer.Success) { $installer.Groups[1].Value.Trim() } else { '' }
+        if ($last -and $last -ne $oldUpdate -and $inst -eq 'com.android.vending') {
+            Write-Ok "MX5 Drive installed with Play attribution (installer=$inst)."
+            return $true
+        }
+    }
+
+    Write-Warn 'MX5 Drive install was not confirmed within 180s (tap Install/Update on the phone, then rerun).'
+    return $false
+}
+
 function Invoke-AndroidDeploy {
     Write-Step 'Android app (MX5 Remote + MX5 Drive)'
+    $strictAndroid = [bool]($script:NeedsRemote -or $StrictAndroid)
     Ensure-AndroidSdkEnv
 
     $gradle = Resolve-Gradle
@@ -590,13 +747,15 @@ function Invoke-AndroidDeploy {
     Write-Info 'Building both flavors...'
     $buildArgs = @('-p', (Join-Path $RepoRoot 'android'), '--console=plain', '-q',
                    ':mx5-remote:assembleParkedDebug', ':mx5-remote:assembleDriveDebug')
+    $buildWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $buildCode = Invoke-Native -Exe $gradle -Arguments $buildArgs -Silent
+    $buildWatch.Stop()
     if ($buildCode -ne 0) {
         Write-Fail 'Gradle build failed.'
         Set-Status 'Android' 'FAILED (build)'
         return $false
     }
-    Write-Ok 'Build succeeded.'
+    Write-Ok ("Build succeeded in {0:N1}s." -f $buildWatch.Elapsed.TotalSeconds)
 
     foreach ($apk in $apks) {
         if (-not $DryRun -and -not (Test-Path $apk.Path)) {
@@ -608,24 +767,42 @@ function Invoke-AndroidDeploy {
 
     $adb = Resolve-Adb
     if (-not $adb) {
-        Write-Warn 'adb not found; APKs were built but cannot be installed.'
-        Set-Status 'Android' 'BUILT (adb missing)'
+        if ($strictAndroid) {
+            Write-Fail 'adb not found; cannot install the phone apps for a full deployment.'
+            Set-Status 'Android' 'FAILED (adb missing)'
+        }
+        else {
+            Write-Warn 'adb not found; APKs were built but cannot be installed.'
+            Set-Status 'Android' 'BUILT (adb missing)'
+        }
         return $false
     }
 
     $adbPrefix = @()
     if ($AdbSerial) { $adbPrefix = @('-s', $AdbSerial) }
     elseif (-not $DryRun) {
-        $adbLines = @(& $adb devices 2>&1 | Select-Object -Skip 1)
-        $devices = @($adbLines | Where-Object { "$_" -match '\s+device\s*$' })
+        # Match the device rows directly instead of skipping a fixed number of lines:
+        # adb can print "daemon started" lines on stderr, which changes the header index.
+        $adbLines = @(& $adb devices 2>&1)
+        $devices = @($adbLines | Where-Object { "$_" -match '^\S+\s+device(\s|$)' })
+        $unauthorized = @($adbLines | Where-Object { "$_" -match '^\S+\s+unauthorized(\s|$)' })
         if ($devices.Count -eq 0) {
-            if ($adbLines -match 'unauthorized') {
-                Write-Warn 'Phone is connected but unauthorized; accept the USB debugging prompt on the phone.'
+            if ($unauthorized.Count -gt 0) {
+                $reason = 'Phone is connected but unauthorized; accept the USB debugging prompt on the phone.'
+                $failStatus = 'FAILED (phone unauthorized)'
             }
             else {
-                Write-Warn 'No phone detected by adb; APKs built but not installed (plug in USB or run adb connect).'
+                $reason = 'No phone detected by adb; plug in USB or run adb connect.'
+                $failStatus = 'FAILED (no phone)'
             }
-            Set-Status 'Android' 'BUILT (no device)'
+            if ($strictAndroid) {
+                Write-Fail $reason
+                Set-Status 'Android' $failStatus
+            }
+            else {
+                Write-Warn "$reason APKs were built but not installed."
+                Set-Status 'Android' 'BUILT (no device)'
+            }
             return $false
         }
         if ($devices.Count -gt 1) {
@@ -637,18 +814,48 @@ function Invoke-AndroidDeploy {
     }
 
     $installed = New-Object System.Collections.ArrayList
+    $drivePending = $false
     foreach ($apk in $apks) {
-        $installArgs = $adbPrefix + @('install', '-r', '-d', $apk.Path)
-        $code = Invoke-Native -Exe $adb -Arguments $installArgs -QuietOnSuccess
+        $installWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        if ($apk.Flavor -eq 'drive') {
+            # The drive flavor is a Car App Library app; Android Auto only accepts it
+            # when the system installer records Google Play as the installer package.
+            $play = Install-DriveWithPlayAttribution -Adb $adb -AdbPrefix $adbPrefix -ApkPath $apk.Path
+            if ($play) {
+                $installWatch.Stop()
+                [void]$installed.Add($apk.Flavor)
+                Write-Ok ("Installed drive flavor with Play attribution in {0:N1}s." -f $installWatch.Elapsed.TotalSeconds)
+                continue
+            }
+            $drivePending = $true
+            Write-Warn 'Falling back to a normal adb install for MX5 Drive; Android Auto may refuse it until installed via the helper prompt.'
+        }
+
+        # Fast deploy patches an existing install instead of pushing the whole APK; fall
+        # back to a pushed (non-streaming) install when the phone has no existing copy or
+        # the deploy agent is unavailable.
+        $installArgs = $adbPrefix + @('install', '-r', '-d', '--fastdeploy', $apk.Path)
+        $code = Invoke-Native -Exe $adb -Arguments $installArgs -Silent
+        if ($code -ne 0) {
+            Write-Info "Fast deploy unavailable for $($apk.Flavor); retrying with --no-streaming."
+            $installArgs = $adbPrefix + @('install', '-r', '-d', '--no-streaming', $apk.Path)
+            $code = Invoke-Native -Exe $adb -Arguments $installArgs -Silent
+        }
+        $installWatch.Stop()
         if ($code -ne 0) {
             Write-Fail "Failed to install $($apk.Flavor) flavor."
             Set-Status 'Android' "FAILED ($($apk.Flavor) install)"
             return $false
         }
         [void]$installed.Add($apk.Flavor)
-        Write-Ok "Installed $($apk.Flavor) flavor."
+        Write-Ok ("Installed {0} flavor in {1:N1}s." -f $apk.Flavor, $installWatch.Elapsed.TotalSeconds)
     }
 
+    if ($drivePending) {
+        Write-Fail 'MX5 Drive was not confirmed as a Play-attributed install; Android Auto may hide it. Unlock the phone, tap Install/Update on the prompt, and rerun -Targets android.'
+        Set-Status 'Android' ('FAILED (drive Play attribution not confirmed; parked installed)')
+        return $false
+    }
     Set-Status 'Android' ('INSTALLED (' + ($installed -join ' + ') + ')')
     return $true
 }
@@ -687,12 +894,14 @@ function Get-LocalArduinoPort {
     })
 
     if ($known.Count -ge 1) { return $known[0].port }
-    if ($ports.Count -eq 1) { return $ports[0].port }
+    # Do not guess an arbitrary lone COM port: an onboard/other serial device is not a
+    # Nano and flashing it would fail (or worse). No match means flash the Pi's Nano.
     return $null
 }
 
-function Invoke-ArduinoDeploy {
-    Write-Step 'Arduino Nano (RPM LED strip)'
+function Invoke-ArduinoLocalDeploy {
+    param([Parameter(Mandatory)][string]$Port)
+    Write-Step 'Arduino Nano (RPM LED strip, local USB)'
 
     $pio = Resolve-PlatformIO
     if (-not $pio) {
@@ -701,173 +910,159 @@ function Invoke-ArduinoDeploy {
         return $false
     }
 
-    $port = $null
-    if (-not $RemoteArduino) { $port = Get-LocalArduinoPort }
-
-    if ($port) {
-        Write-Info "Local Nano detected on $port"
-        $code = Invoke-Native -Exe $pio -Arguments @('run', '-d', $ArduinoDir, '-e', 'nano', '--target', 'upload', '--upload-port', $port)
-        if ($code -ne 0) {
-            Write-Fail "Upload to $port failed (close the serial monitor, or try -RemoteArduino)."
-            Set-Status 'Arduino' "FAILED (upload $port)"
-            return $false
-        }
-        Write-Ok "Flashed over USB on $port."
-        Set-Status 'Arduino' "UPLOADED ($port)"
-        return $true
-    }
-
-    if ($RemoteArduino) {
-        $target = Resolve-PiTarget
-        if (-not $target) {
-            Write-Fail 'Arduino remote flash requested but the Pi is unreachable.'
-            Set-Status 'Arduino' 'FAILED (no Pi)'
-            return $false
-        }
-        Write-Info 'Stopping the display service so it releases the Nano serial port'
-        Stop-PiDisplayService
-        Write-Info 'Flashing the Nano attached to the Pi (/dev/ttyUSB0)'
-        $cmd = "cd $PiRepoDir && git pull --ff-only && { PIO=`$HOME/.local/bin/pio; [ -x `$PIO ] || PIO=pio; `$PIO run -d arduino -e nano --target upload --upload-port /dev/ttyUSB0; }"
-        # The flash and the restart share a try/finally: a failed upload must not leave the
-        # car with its display powered down. avrdude also cannot open the port while the
-        # service holds it - it waits instead of failing - so the stop is not optional.
-        try {
-            $code = Invoke-Ssh -Command $cmd
-        }
-        finally {
-            Start-PiDisplayService
-        }
-        if ($code -ne 0) {
-            Write-Fail 'Remote Arduino flash failed.'
-            Set-Status 'Arduino' 'FAILED (remote)'
-            return $false
-        }
-        Write-Ok "Flashed via $target."
-        Set-Status 'Arduino' "UPLOADED (via $target)"
-        return $true
-    }
-
-    Write-Warn 'No Nano detected on this PC. Building only; pass -RemoteArduino to flash the one wired to the Pi.'
-    $code = Invoke-Native -Exe $pio -Arguments @('run', '-d', $ArduinoDir, '-e', 'nano') -QuietOnSuccess
+    Write-Info "Local Nano detected on $Port"
+    $code = Invoke-Native -Exe $pio -Arguments @('run', '-d', $ArduinoDir, '-e', 'nano', '--target', 'upload', '--upload-port', $Port)
     if ($code -ne 0) {
-        Write-Fail 'Arduino build failed.'
-        Set-Status 'Arduino' 'FAILED (build)'
+        Write-Fail "Upload to $Port failed (close the serial monitor, or try -RemoteArduino)."
+        Set-Status 'Arduino' "FAILED (upload $Port)"
         return $false
     }
-    Set-Status 'Arduino' 'BUILT (no device)'
-    return $false
-}
-
-function Stop-PiDisplayService {
-    $null = Invoke-Ssh -Command "sudo systemctl stop $PiService"
-}
-
-function Start-PiDisplayService {
-    $null = Invoke-Ssh -Command "sudo systemctl start $PiService"
-}
-
-function Invoke-Esp32Deploy {
-    Write-Step 'ESP32-S3 round display (via Pi)'
-
-    $target = Resolve-PiTarget
-    if (-not $target) {
-        Write-Fail 'Pi unreachable; the ESP32 can only be flashed through it.'
-        Set-Status 'ESP32' 'FAILED (no Pi)'
-        return $false
-    }
-
-    Write-Info 'Stopping the display service so it releases the ESP32 serial port'
-    Stop-PiDisplayService
-    $null = Invoke-Ssh -Command "sudo fuser -k $Esp32Port 2>/dev/null || true"
-    Start-Sleep -Seconds 2
-
-    $pull = Invoke-Ssh -Command "cd $PiRepoDir && git pull --ff-only"
-    if ($pull -ne 0) {
-        Write-Fail "git pull failed on $target; ESP32 firmware not updated."
-        Start-PiDisplayService
-        Set-Status 'ESP32' 'FAILED (pi git pull)'
-        return $false
-    }
-
-    $flashCmd = "cd $PiRepoDir && { PIO=`$HOME/.local/bin/pio; [ -x `$PIO ] || PIO=pio; `$PIO run -d display --target upload --upload-port $Esp32Port; }"
-    $code = Invoke-Ssh -Command $flashCmd
-
-    Write-Info 'Restarting the display service'
-    Start-PiDisplayService
-
-    if ($code -ne 0) {
-        Write-Fail 'ESP32 flash failed (hold BOOT on the ESP32 and retry, or check /dev/ttyACM0).'
-        Set-Status 'ESP32' 'FAILED (flash)'
-        return $false
-    }
-
-    Write-Ok "Flashed via $target ($Esp32Port)."
-    Set-Status 'ESP32' "UPLOADED (via $target)"
+    Write-Ok "Flashed over USB on $Port."
+    Set-Status 'Arduino' "UPLOADED ($Port)"
     return $true
 }
 
-function Invoke-PiDeploy {
-    Write-Step 'Raspberry Pi application'
+function Copy-ToPi {
+    param(
+        [Parameter(Mandatory)][string]$LocalPath,
+        [Parameter(Mandatory)][string]$RemotePath
+    )
+    Write-Cmd "scp $LocalPath $script:PiTarget`:$RemotePath"
+    if ($DryRun) { return 0 }
+    $scpArgs = Get-SshArgs
+    $output = & scp @scpArgs $LocalPath "$script:PiTarget`:$RemotePath" 2>&1
+    $code = $LASTEXITCODE
+    foreach ($line in @($output)) { Write-Host "    $line" -ForegroundColor DarkGray }
+    return $code
+}
+
+function ConvertTo-ShSingleQuoted([string]$Value) {
+    if ($null -eq $Value) { return "''" }
+    return "'" + ($Value -replace "'", "'\''") + "'"
+}
+
+function Invoke-RemoteDeploy {
+    <#
+        One SSH transaction for the Pi, ESP32 and (when not plugged into this PC)
+        the Nano. The remote script pulls git once, builds before stopping the
+        display, flashes what was requested, restarts CAN + bt-agent + display once
+        and verifies the link is ready. This replaces three separate SSH round trips
+        and duplicate service restarts.
+    #>
+    param(
+        [switch]$FlashEsp32,
+        [switch]$FlashArduino,
+        [switch]$DeployPi,
+        [switch]$InstallDeps,
+        [string]$HeadSha,
+        [string]$Branch
+    )
+
+    Write-Step 'Raspberry Pi / ESP32 / remote Nano (single transaction)'
 
     $target = Resolve-PiTarget
     if (-not $target) {
         Write-Fail 'Pi unreachable.'
-        Set-Status 'Pi' 'FAILED (no Pi)'
+        if ($FlashEsp32) { Set-Status 'ESP32' 'FAILED (no Pi)' }
+        if ($FlashArduino) { Set-Status 'Arduino' 'FAILED (no Pi)' }
+        if ($DeployPi) { Set-Status 'Pi' 'FAILED (no Pi)' }
         return $false
     }
 
-    $pull = Invoke-Ssh -Command "cd $PiRepoDir && git pull --ff-only"
-    if ($pull -ne 0) {
-        Write-Fail "git pull failed on $target. Fix with: ssh $target 'cd MX5-Telemetry && git status'"
-        Set-Status 'Pi' 'FAILED (git pull)'
+    $scriptPath = Join-Path $RepoRoot 'pi\scripts\deploy_remote.sh'
+    if (-not (Test-Path $scriptPath)) {
+        Write-Fail "Missing remote deploy script: $scriptPath"
+        if ($FlashEsp32) { Set-Status 'ESP32' 'FAILED (missing remote script)' }
+        if ($FlashArduino) { Set-Status 'Arduino' 'FAILED (missing remote script)' }
+        if ($DeployPi) { Set-Status 'Pi' 'FAILED (missing remote script)' }
         return $false
     }
-    Write-Ok 'Code updated on the Pi.'
 
-    if ($InstallPiDeps) {
-        $depCmd = "cd $PiRepoDir && python3 -m pip install -r pi/ui/requirements.txt"
-        if ((Invoke-Ssh -Command $depCmd) -ne 0) {
-            Write-Warn 'pip install failed; on Raspberry Pi OS Bookworm add --break-system-packages.'
+    $suffix = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $remoteScript = "/tmp/mx5-deploy-remote-$suffix.sh"
+    $normalized = Join-Path $env:TEMP ("mx5-deploy-remote-$suffix.sh")
+    $copyOk = $false
+    try {
+        # The PC checkout can be CRLF (core.autocrlf=true). The Pi is Linux: send a
+        # normalized LF copy so bash never sees \r in commands or comparisons.
+        $raw = [System.IO.File]::ReadAllText($scriptPath)
+        $lf = ($raw -replace "`r`n", "`n") -replace "`r", "`n"
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($normalized, $lf, $utf8NoBom)
+        $copyOk = ((Copy-ToPi -LocalPath $normalized -RemotePath $remoteScript) -eq 0)
+    }
+    catch {
+        Write-Fail "Could not prepare deploy_remote.sh: $($_.Exception.Message)"
+        $copyOk = $false
+    }
+    finally {
+        if (Test-Path -LiteralPath $normalized) {
+            Remove-Item -LiteralPath $normalized -Force -ErrorAction SilentlyContinue
         }
     }
-
-    $restartCmd = "sudo systemctl daemon-reload && sudo systemctl restart $PiService"
-    if ((Invoke-Ssh -Command $restartCmd) -ne 0) {
-        Write-Fail "Failed to restart $PiService."
-        Set-Status 'Pi' 'FAILED (restart)'
+    if (-not $copyOk) {
+        Write-Fail 'Could not copy deploy_remote.sh to the Pi.'
+        if ($FlashEsp32) { Set-Status 'ESP32' 'FAILED (scp)' }
+        if ($FlashArduino) { Set-Status 'Arduino' 'FAILED (scp)' }
+        if ($DeployPi) { Set-Status 'Pi' 'FAILED (scp)' }
         return $false
     }
 
-    # The Bluetooth agent runs pi/mx5-bt-agent.py from this same checkout, so a change to
-    # it only takes effect on a restart. Restarting it unconditionally is cheap (it
-    # re-registers with BlueZ and re-asserts the adapter class and name) and it is what
-    # stops "the fix is on disk but the old process is still running".
-    $agentCmd = "sudo systemctl restart $PiAgentService"
-    if ((Invoke-Ssh -Command $agentCmd) -ne 0) {
-        Write-Warn "$PiAgentService did not restart; the Bluetooth agent may be stale."
-    }
+    $expectedBranch = if ($Branch) { $Branch } else { Get-CurrentBranch }
+    $envArgs = @(
+        "MX5_FLASH_ESP32=$(if ($FlashEsp32) { 1 } else { 0 })",
+        "MX5_FLASH_ARDUINO=$(if ($FlashArduino) { 1 } else { 0 })",
+        "MX5_ESP32_PORT=$(ConvertTo-ShSingleQuoted $Esp32Port)",
+        "MX5_ARDUINO_PORT=$(ConvertTo-ShSingleQuoted $RemoteArduinoPort)",
+        "MX5_INSTALL_DEPS=$(if ($InstallDeps) { 1 } else { 0 })",
+        "MX5_PULL=1",
+        "MX5_HEALTH_WAIT=40",
+        "MX5_EXPECT_SHA=$(ConvertTo-ShSingleQuoted $HeadSha)",
+        "MX5_EXPECT_BRANCH=$(ConvertTo-ShSingleQuoted $expectedBranch)"
+    )
+    $quotedRemote = ConvertTo-ShSingleQuoted $remoteScript
+    $cmd = "chmod +x $quotedRemote && $($envArgs -join ' ') bash $quotedRemote"
+    $captured = Invoke-SshCapture -Command $cmd
+    $code = $captured.Code
+    $text = ($captured.Output -join "`n")
 
-    # mx5-can.service runs /usr/local/bin/mx5-can-setup.sh, not the copy in the repo, so a
-    # change to pi/mx5-can-setup.sh reaches the boot path only if it is installed. It sat
-    # there a year out of date once, keeping can1 listen-only, which quietly disabled the
-    # OBD-II requests that instant MPG depends on.
-    $canCmd = "sudo install -m 755 $PiRepoDir/pi/mx5-can-setup.sh /usr/local/bin/mx5-can-setup.sh && sudo systemctl restart mx5-can.service"
-    if ((Invoke-Ssh -Command $canCmd) -ne 0) {
-        Write-Warn 'Could not reinstall the CAN setup script; can1/can0 flags may be stale.'
-    }
-
-    Start-Sleep -Seconds 4
-    $state = Invoke-Ssh -Command "systemctl is-active $PiService"
-    if ($state -ne 0) {
-        Write-Fail "$PiService is not active. Recent log:"
-        $null = Invoke-Ssh -Command "journalctl -u $PiService -n 40 --no-pager"
-        Set-Status 'Pi' 'FAILED (service down)'
+    if ($code -ne 0) {
+        $failLine = @($captured.Output | Where-Object { "$_" -match '^\s*\[deploy\]\s*FAIL\s+' } | Select-Object -Last 1)
+        $detail = if ($failLine.Count -gt 0) {
+            ("$($failLine[0])" -replace '^\s*\[deploy\]\s*FAIL\s+', '').Trim()
+        }
+        else {
+            "remote script exited $code"
+        }
+        Write-Fail "Remote deploy failed on ${target}: $detail (see log above)."
+        if ($FlashEsp32) { Set-Status 'ESP32' 'FAILED (see remote log)' }
+        if ($FlashArduino) { Set-Status 'Arduino' 'FAILED (see remote log)' }
+        if ($DeployPi) { Set-Status 'Pi' 'FAILED (see remote log)' }
         return $false
     }
 
-    Write-Ok "$PiService is running."
-    Set-Status 'Pi' "UPDATED + RESTARTED ($target)"
-    return $true
+    $okAll = $true
+    if ($FlashEsp32) {
+        Write-Ok "ESP32 firmware flashed via $target ($Esp32Port)."
+        Set-Status 'ESP32' "UPLOADED (via $target)"
+    }
+    if ($FlashArduino) {
+        Write-Ok "Nano firmware flashed via $target ($RemoteArduinoPort)."
+        Set-Status 'Arduino' "UPLOADED (via $target)"
+    }
+    if ($DeployPi) {
+        $btReady = $DryRun -or (($text -match 'Ready:\s+yes') -and ($text -match 'Result:\s+HEALTHY') -and ($text -match 'OK\s+Adapter name is MX5 Pi Link'))
+        if (-not $btReady) {
+            Write-Fail 'Pi restarted, but the health check did not report Ready: yes; see log above.'
+            Set-Status 'Pi' "FAILED (health not ready) ($target)"
+            $okAll = $false
+        }
+        else {
+            Write-Ok "Pi updated, restarted and checked via $target."
+            Set-Status 'Pi' "UPDATED + RESTARTED ($target) + BT READY"
+        }
+    }
+    return $okAll
 }
 
 # ---------------------------------------------------------------------------
@@ -883,20 +1078,41 @@ $wantsAndroid = $selected -contains 'android'
 $wantsArduino = $selected -contains 'arduino'
 $wantsEsp32   = $selected -contains 'esp32'
 $wantsPi      = $selected -contains 'pi'
-$needsRemote  = $wantsEsp32 -or $wantsPi -or ($wantsArduino -and $RemoteArduino)
+
+# Decide where the Nano is attached before planning the remote transaction.
+$localArduinoPort = $null
+if ($wantsArduino -and -not $RemoteArduino) {
+    $localArduinoPort = Get-LocalArduinoPort
+}
+$remoteArduino = $wantsArduino -and ($RemoteArduino -or -not $localArduinoPort)
+$needsRemote = $wantsEsp32 -or $wantsPi -or $remoteArduino
 
 Write-Info "Targets : $($selected -join ', ')"
 Write-Info "Repo    : $RepoRoot"
+if ($wantsArduino) {
+    if ($localArduinoPort) { Write-Info "Nano    : local $localArduinoPort" }
+    elseif ($remoteArduino) { Write-Info "Nano    : remote via Pi ($RemoteArduinoPort)" }
+}
+if ($wantsEsp32) { Write-Info "ESP32   : remote via Pi ($Esp32Port)" }
 if ($DryRun)    { Write-Info 'Mode    : DRY RUN (no changes are made)' }
 if ($Force)     { Write-Info 'Mode    : FORCE (every selected device is reflashed)' }
 if ($NoGit)     { Write-Info 'Mode    : NO GIT (nothing committed or pushed)' }
+if (-not $NoParallel -and $wantsAndroid -and $needsRemote -and -not $DryRun) {
+    Write-Info 'Mode    : PARALLEL (Android builds while the Pi transaction runs)'
+}
 
 $started = Get-Date
 $script:NeedsRemote = $needsRemote
 
 # --- 1. Git sync -----------------------------------------------------------
-Write-Step 'Syncing the repository'
-$headSha = Invoke-GitSync
+if ($SkipGitSync) {
+    $headSha = Get-HeadSha
+    Write-Info 'Worker mode: reusing the parent checkout HEAD.'
+}
+else {
+    Write-Step 'Syncing the repository'
+    $headSha = Invoke-GitSync
+}
 $gitOk = [bool]$headSha
 
 if (-not $gitOk) {
@@ -905,10 +1121,10 @@ if (-not $gitOk) {
     }
     if ($wantsEsp32) { Set-Status 'ESP32' 'FAILED (git sync)' }
     if ($wantsPi)    { Set-Status 'Pi'    'FAILED (git sync)' }
-    if ($wantsArduino -and $RemoteArduino) { Set-Status 'Arduino' 'FAILED (git sync)' }
+    if ($remoteArduino) { Set-Status 'Arduino' 'FAILED (git sync)' }
     $wantsEsp32 = $false
     $wantsPi = $false
-    if ($wantsArduino -and $RemoteArduino) { $wantsArduino = $false }
+    if ($remoteArduino) { $remoteArduino = $false; $wantsArduino = $false }
 }
 
 # --- 2. Change detection ---------------------------------------------------
@@ -920,6 +1136,7 @@ foreach ($c in @('android', 'arduino', 'esp32', 'pi')) {
               ($c -eq 'esp32' -and $wantsEsp32) -or
               ($c -eq 'pi' -and $wantsPi)
     if (-not $wanted) { continue }
+    if ($SkipGitSync) { $plan[$c] = $true; continue }
     $plan[$c] = Test-ComponentChanged -Component $c -HeadSha $headSha -State $state
 }
 
@@ -934,16 +1151,120 @@ if ($skipped.Count -gt 0) {
 
 # --- 3. Devices ------------------------------------------------------------
 $deployed = @{}
-if ($plan['android']) { $deployed['android'] = Invoke-AndroidDeploy }
-if ($plan['arduino']) { $deployed['arduino'] = Invoke-ArduinoDeploy }
-if ($plan['esp32'])   { $deployed['esp32']   = Invoke-Esp32Deploy }
-if ($plan['pi'])      { $deployed['pi']      = Invoke-PiDeploy }
+$durations = [ordered]@{}
+
+$remoteWanted = $plan['esp32'] -or $plan['pi'] -or ($plan['arduino'] -and $remoteArduino)
+$canParallel = (-not $NoParallel) -and (-not $DryRun) -and (-not $SkipGitSync) -and
+               $plan['android'] -and $remoteWanted
+
+$androidProc = $null
+$androidOutLog = $null
+$androidErrLog = $null
+$androidResultFile = $null
+$androidWatch = $null
+
+if ($canParallel) {
+    $androidOutLog = Join-Path $env:TEMP ("mx5-android-out-" + [guid]::NewGuid().ToString('N') + '.log')
+    $androidErrLog = Join-Path $env:TEMP ("mx5-android-err-" + [guid]::NewGuid().ToString('N') + '.log')
+    $androidResultFile = Join-Path $env:TEMP ("mx5-android-result-" + [guid]::NewGuid().ToString('N') + '.json')
+    $psExe = (Get-Process -Id $PID).Path
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"",
+                 '-Targets', 'android', '-NoGit', '-Force', '-SkipGitSync', '-StrictAndroid',
+                 '-ResultFile', "`"$androidResultFile`"")
+    if ($AdbSerial) { $argList += @('-AdbSerial', $AdbSerial) }
+    Write-Info 'IMPORTANT: Watch the phone. Tap Install/Update on the MX5 Drive system prompt as soon as it appears.'
+    Write-Info 'Starting Android build/install in parallel with the remote transaction (Android log prints when the Pi finishes)...'
+    $androidWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $androidProc = Start-Process -FilePath $psExe -ArgumentList $argList -PassThru -WindowStyle Hidden `
+        -RedirectStandardOutput $androidOutLog -RedirectStandardError $androidErrLog
+}
+
+if ($plan['arduino'] -and -not $remoteArduino) {
+    $w = [System.Diagnostics.Stopwatch]::StartNew()
+    $deployed['arduino'] = Invoke-ArduinoLocalDeploy -Port $localArduinoPort
+    $w.Stop(); $durations['Arduino'] = $w.Elapsed.TotalSeconds
+}
+
+if ($remoteWanted) {
+    $w = [System.Diagnostics.Stopwatch]::StartNew()
+    $okRemote = Invoke-RemoteDeploy -FlashEsp32:([bool]$plan['esp32']) `
+        -FlashArduino:([bool]($plan['arduino'] -and $remoteArduino)) `
+        -DeployPi:([bool]$plan['pi']) `
+        -InstallDeps:$InstallPiDeps `
+        -HeadSha $headSha `
+        -Branch (Get-CurrentBranch)
+    $w.Stop()
+    $remoteSec = $w.Elapsed.TotalSeconds
+    if ($plan['esp32'])   { $deployed['esp32']   = [bool]($okRemote -and $script:Status['ESP32'] -notmatch 'FAILED'); $durations['ESP32']   = $remoteSec }
+    if ($plan['pi'])      { $deployed['pi']      = [bool]($okRemote -and $script:Status['Pi'] -notmatch 'FAILED');    $durations['Pi']      = $remoteSec }
+    if ($plan['arduino'] -and $remoteArduino) {
+        $deployed['arduino'] = [bool]($okRemote -and $script:Status['Arduino'] -notmatch 'FAILED')
+        $durations['Arduino'] = $remoteSec
+    }
+}
+
+if ($androidProc) {
+    $workerTimedOut = $false
+    $finished = $androidProc.WaitForExit(600000)
+    if (-not $finished) {
+        $workerTimedOut = $true
+        try { $androidProc.Kill() } catch { }
+        Write-Fail 'Parallel Android worker timed out after 10 minutes.'
+    }
+    $androidWatch.Stop()
+    foreach ($logPath in @($androidOutLog, $androidErrLog)) {
+        if ($logPath -and (Test-Path $logPath)) {
+            foreach ($line in @(Get-Content -Path $logPath -ErrorAction SilentlyContinue)) {
+                Write-Host "    $line" -ForegroundColor DarkGray
+            }
+        }
+    }
+    $workerResult = $null
+    if ($androidResultFile -and (Test-Path $androidResultFile)) {
+        try { $workerResult = Get-Content $androidResultFile -Raw | ConvertFrom-Json } catch { }
+    }
+    $durations['Android'] = $androidWatch.Elapsed.TotalSeconds
+    if ($workerResult) {
+        $deployed['android'] = (-not $workerTimedOut) -and [bool]$workerResult.deployed
+        if ($workerResult.status) { $script:Status['Android'] = [string]$workerResult.status }
+        if (-not $workerTimedOut) {
+            if (-not $deployed['android']) {
+                $statusText = if ($workerResult.status) { [string]$workerResult.status } else { 'unknown failure' }
+                Write-Fail "Android deploy did not complete ($statusText)."
+            }
+            elseif ($androidProc.ExitCode -ne 0) {
+                Write-Fail "Parallel Android worker exited with code $($androidProc.ExitCode) despite reporting success."
+            }
+        }
+    }
+    else {
+        $deployed['android'] = $false
+        Set-Status 'Android' 'FAILED (parallel worker)'
+        if (-not $workerTimedOut) {
+            Write-Fail 'Parallel Android worker did not report a result.'
+        }
+    }
+    foreach ($tmp in @($androidOutLog, $androidErrLog, $androidResultFile)) {
+        if ($tmp -and (Test-Path $tmp)) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+    }
+}
+elseif ($plan['android']) {
+    $w = [System.Diagnostics.Stopwatch]::StartNew()
+    $deployed['android'] = Invoke-AndroidDeploy
+    $w.Stop(); $durations['Android'] = $w.Elapsed.TotalSeconds
+}
 
 # --- 4. Remember what succeeded -------------------------------------------
-if (-not $DryRun -and $headSha) {
+# The parallel worker (SkipGitSync) never writes state; the parent records every
+# component after both branches finish, so concurrent writers cannot clobber it.
+if (-not $DryRun -and $headSha -and -not $SkipGitSync) {
+    $stateSha = if ($script:NoGitDirty) { 'dirty' } else { $headSha }
     $changed = $false
     foreach ($c in $deployed.Keys) {
-        if ($deployed[$c]) { Set-ComponentDeployed -Component $c -HeadSha $headSha -State $state; $changed = $true }
+        if ($deployed[$c]) {
+            Set-ComponentDeployed -Component $c -HeadSha $stateSha -State $state
+            $changed = $true
+        }
     }
     if ($changed) { Save-PushState $state }
 }
@@ -961,12 +1282,18 @@ foreach ($name in $order) {
     if (-not $script:Status.Contains($name)) { continue }
     $value = $script:Status[$name]
     $color = if ($value -match 'FAILED') { 'Red' } elseif ($value -match 'SKIPPED|BUILT') { 'Yellow' } else { 'Green' }
-    Write-Host ("  {0,-9} {1}" -f $name, $value) -ForegroundColor $color
+    $timing = if ($durations.Contains($name)) { "  ({0:N1}s)" -f $durations[$name] } else { '' }
+    Write-Host ("  {0,-9} {1}{2}" -f $name, $value, $timing) -ForegroundColor $color
 }
 
 Write-Host ''
 if ($script:Failures.Count -eq 0 -and $script:Warnings.Count -eq 0) {
-    Write-Host "  Everything is on the hardware ($elapsed s)." -ForegroundColor Green
+    if ($DryRun) {
+        Write-Host "  Dry run complete - no changes were made ($elapsed s)." -ForegroundColor Green
+    }
+    else {
+        Write-Host "  Everything is on the hardware ($elapsed s)." -ForegroundColor Green
+    }
 }
 else {
     if ($script:Warnings.Count -gt 0) {
@@ -983,6 +1310,17 @@ else {
     }
 }
 Write-Host ''
+
+if ($ResultFile) {
+    try {
+        @{
+            deployed = [bool]($deployed['android'])
+            status   = [string]$script:Status['Android']
+            duration = if ($durations.Contains('Android')) { [double]$durations['Android'] } else { 0 }
+        } | ConvertTo-Json -Compress | Set-Content -Path $ResultFile -Encoding UTF8
+    }
+    catch { }
+}
 
 if ($script:Failures.Count -gt 0) { exit 1 }
 exit 0

@@ -42,7 +42,7 @@ Complete hardware documentation: parts list, wiring diagrams, TPMS setup, and st
 | Pi Power Supply | 5V 3A USB-C | 1 | $10-15 | Official Pi PSU recommended |
 | MCP2515 CAN Module | 8MHz crystal | 2 | $6-14 | For Pi: HS-CAN + MS-CAN |
 | Heatsink/Cooling | Passive or fan | 1 | $5-10 | Recommended for Pi 4 |
-| Micro HDMI Cable | 1-2m | 1 | $5-10 | To Pioneer head unit |
+| Micro HDMI Cable | 1-2m | optional | - | Legacy local display only; in-motion display is Android Auto (HDMI route retired) |
 
 **Pi GPIO Connections:**
 - **SPI Bus** (shared): GPIO 10 (MOSI), GPIO 9 (MISO), GPIO 11 (SCLK)
@@ -148,7 +148,7 @@ Complete hardware documentation: parts list, wiring diagrams, TPMS setup, and st
 
 | Device | Purpose | Location | CAN Connection |
 |--------|---------|----------|----------------|
-| **Raspberry Pi 4B** | CAN hub + settings cache + HDMI | Hidden (console/trunk) | MCP2515 #1 (HS) + #2 (MS) |
+| **Raspberry Pi 4B** | CAN hub + settings cache + web/Bluetooth link | Hidden (console/trunk) | MCP2515 #1 (HS) + #2 (MS) |
 | **ESP32-S3 Round Display** | Gauge display + BLE TPMS + G-force | **Stock oil gauge hole** | None (serial from Pi) |
 | **Arduino Nano** | RPM LED strip controller | Gauge cluster bezel | MCP2515 #3 (HS, dedicated) |
 
@@ -180,7 +180,7 @@ Pi (Central Hub)
     │
     ├──► Arduino (Serial) ───► LED sequence selection + settings sync
     │
-    └──► Pioneer (HDMI) ─────► Full dashboard display
+    └──► Android Auto (USB/BT) ► MX5 Drive dashboard (HDMI route retired)
 ```
 
 ---
@@ -310,7 +310,7 @@ Pi (Central Hub)
 | Connection | Pi | Device |
 |------------|-----|--------|
 | USB-A #1 | Any USB port | ESP32-S3 USB-C |
-| HDMI | Micro HDMI | Pioneer head unit |
+| Android phone | USB data / Bluetooth | Android Auto head unit (HDMI input retired) |
 
 ---
 
@@ -466,9 +466,9 @@ OBD Pin 5 (GND) ──────────────► BREADBOARD GND RAI
 ip -s link show can0 can1
 
 # Verify interfaces are up with correct bitrates
-# HS-CAN should be on can1, MS-CAN on can0
-sudo ip link set can1 up type can bitrate 500000 listen-only on
-sudo ip link set can0 up type can bitrate 125000 listen-only on
+# HS-CAN is can1 (transmit enabled for OBD-II requests), MS-CAN is can0 (listen-only)
+sudo ip link set can1 down; sudo ip link set can1 type can bitrate 500000 listen-only off; sudo ip link set can1 up
+sudo ip link set can0 down; sudo ip link set can0 type can bitrate 125000 listen-only on; sudo ip link set can0 up
 
 # Check for HS-CAN traffic (should see 0x201, 0x420, 0x200)
 timeout 3 candump can1 | head -10

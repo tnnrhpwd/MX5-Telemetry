@@ -165,7 +165,12 @@ class LinkProtocol:
             payload, _ = s.reset_mpg()
             return payload
         if op == 'led.command':
-            payload, _ = s.led_command(request.get('value'))
+            # The HTTP API names the field `command`; the original protocol used `value`.
+            # Accept both so a client written against either stays compatible.
+            command = request.get('value')
+            if command is None:
+                command = request.get('command')
+            payload, _ = s.led_command(command)
             return payload
 
         # -- roof controller

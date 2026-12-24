@@ -39,8 +39,8 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'alsa')
 import pygame
 import pygame.sndarray
 import math
+import subprocess
 import sys
-import os
 import json
 import time
 import threading
@@ -48,6 +48,14 @@ import argparse
 from enum import Enum, auto
 from dataclasses import dataclass, field
 from typing import List, Tuple, Optional
+
+# The console output uses check marks and arrows. A non-UTF-8 console (for
+# example Windows cp1252) would otherwise abort startup on the first print.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+    except (AttributeError, ValueError, OSError):
+        pass
 
 # Try to import numpy for sound generation
 try:
@@ -63,6 +71,7 @@ try:
 except ImportError:
     CAN_AVAILABLE = False
     CANHandler = None
+    GearEstimator = None
 
 # Try to import SWC handler for steering wheel controls
 try:
@@ -206,6 +215,16 @@ class TelemetryData:
     tpms_connected: bool = False  # True if TPMS data has been received
     g_lateral: float = 0.0
     g_longitudinal: float = 0.0
+    # Raw ESP32 IMU fields (QMI8658). Declared here so a fresh TelemetryData
+    # swapped in on data-source change still has the full contract.
+    g_vertical: float = 0.0
+    gyro_x: float = 0.0
+    gyro_y: float = 0.0
+    gyro_z: float = 0.0
+    linear_accel_x: float = 0.0
+    linear_accel_y: float = 0.0
+    orientation_pitch: float = 0.0
+    orientation_roll: float = 0.0
     lap_time_ms: int = 0
     best_lap_ms: int = 0
     
@@ -286,7 +305,7 @@ class Settings:
     # The phone owns the theme palette, so it sends the ramp rather than the Pi keeping
     # a second copy of every scheme. Empty means "never received": the strip then keeps
     # its own compiled-in default instead of being reset by a Pi restart.
-    led_ramp: str = ""              # "<rpm>:<rrggbb>,..." ending at the full-illumination rpm
+    led_ramp: str = ""              # "<rpm>:<rrggbb>,..."; first stop = Start RPM, last = Full at
     led_theme_dim: int = -1         # -1 = unset, 1 = dimmer (dark mode), 0 = full brightness
     led_brightness: int = -1        # -1 = leave the strip alone, else 0-255
     # Behavior that used to be compiled into the Nano. Kept here as well so the phone can
@@ -304,6 +323,72 @@ class Settings:
     # keeps its dark default.
     theme_scheme: str = ""
     theme_dark: bool = True
+
+
+# Non-LED settings persisted to state/settings.json. LED keys have their own
+# state/led_settings.json handled by apply_led_settings(). demo_mode is deliberately
+# not persisted: a bench demo left enabled should not make the next car boot fake.
+SETTINGS_PERSISTED_KEYS = (
+    'brightness', 'volume', 'shift_rpm', 'redline_rpm', 'use_mph',
+    'tire_low_psi', 'tire_high_psi', 'coolant_warn_f',
+    'clutch_display_mode', 'theme_scheme', 'theme_dark',
+)
+
+
+def default_settings_path() -> str:
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+    return os.path.join(repo_root, 'state', 'settings.json')
+
+
+def settings_payload(settings) -> dict:
+    return {key: getattr(settings, key) for key in SETTINGS_PERSISTED_KEYS}
+
+
+def load_persisted_settings(path: str, settings) -> list:
+    """Merge persisted non-LED settings into `settings`; return applied keys."""
+    try:
+        with open(path, 'r') as f:
+            stored = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(stored, dict):
+        return []
+    defaults = Settings()
+    applied = []
+    for key in SETTINGS_PERSISTED_KEYS:
+        if key not in stored:
+            continue
+        raw = stored[key]
+        default = getattr(defaults, key)
+        try:
+            if isinstance(default, bool):
+                if isinstance(raw, str):
+                    value = raw.strip().lower() in ('1', 'true', 'yes', 'on')
+                else:
+                    value = bool(raw)
+            elif isinstance(default, int):
+                value = int(raw)
+            elif isinstance(default, float):
+                value = float(raw)
+            elif isinstance(default, str):
+                value = str(raw)
+            else:
+                continue
+        except (TypeError, ValueError):
+            continue
+        setattr(settings, key, value)
+        applied.append(key)
+    return applied
+
+
+def save_persisted_settings(path: str, settings) -> dict:
+    payload = settings_payload(settings)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temp = path + '.tmp'
+    with open(temp, 'w') as f:
+        json.dump(payload, f, indent=2)
+    os.replace(temp, path)
+    return payload
 
 
 # =============================================================================
@@ -471,6 +556,89 @@ HEADLESS_HZ = 10
 # counter actually produced. Time-based so it survives a change of loop rate.
 ESP32_TX_INTERVAL = 1.0 / 30.0
 
+SYSTEM_METRICS_INTERVAL = 1.0
+
+
+def collect_system_metrics():
+    """Read Pi diagnostics (CPU temp, memory, disk, uptime, IP, throttle).
+
+    This opens /proc and runs three small commands (`df`, `hostname -I`,
+    `vcgencmd`). It used to run inside `_render_system` on every 60 FPS frame,
+    which meant ~180 subprocesses a second while the System page was open.
+    The caller caches the result; one collection per second is plenty.
+    """
+    metrics = {
+        'cpu_temp_c': 0.0,
+        'cpu_temp_f': 0.0,
+        'mem_used_pct': 0.0,
+        'mem_available_mb': 0.0,
+        'disk_total': '?',
+        'disk_used_pct': 0,
+        'uptime_secs': 0,
+        'ip_addr': 'N/A',
+        'throttle': None,
+    }
+
+    try:
+        with open('/sys/class/thermal/thermal_zone0/temp', 'r') as f:
+            cpu_temp_c = int(f.read().strip()) / 1000.0
+            metrics['cpu_temp_c'] = cpu_temp_c
+            metrics['cpu_temp_f'] = cpu_temp_c * 9.0 / 5.0 + 32.0
+    except (OSError, ValueError):
+        pass
+
+    try:
+        with open('/proc/meminfo', 'r') as f:
+            mem = {}
+            for line in f:
+                key, _, rest = line.partition(':')
+                parts = rest.split()
+                if parts and parts[0].isdigit():
+                    mem[key.strip()] = int(parts[0]) / 1024.0  # MB
+        total = mem.get('MemTotal', 0.0)
+        available = mem.get('MemAvailable', mem.get('MemFree', 0.0))
+        if total > 0:
+            metrics['mem_used_pct'] = max(0.0, min(100.0, (1 - available / total) * 100.0))
+            metrics['mem_available_mb'] = available
+    except (OSError, ValueError):
+        pass
+
+    if os.name != 'nt':
+        try:
+            result = subprocess.run(['df', '-h', '/'], capture_output=True, text=True, timeout=0.5)
+            lines = result.stdout.strip().splitlines()
+            if len(lines) > 1:
+                parts = lines[1].split()
+                if len(parts) >= 5:
+                    metrics['disk_total'] = parts[1]
+                    metrics['disk_used_pct'] = int(parts[4].replace('%', ''))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+
+    try:
+        with open('/proc/uptime', 'r') as f:
+            metrics['uptime_secs'] = int(float(f.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        pass
+
+    if os.name != 'nt':
+        try:
+            result = subprocess.run(['hostname', '-I'], capture_output=True, text=True, timeout=0.5)
+            address = result.stdout.strip().split()
+            if address:
+                metrics['ip_addr'] = address[0]
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+        try:
+            result = subprocess.run(['vcgencmd', 'get_throttled'], capture_output=True, text=True, timeout=0.5)
+            if '=' in result.stdout:
+                metrics['throttle'] = int(result.stdout.strip().split('=')[1], 16)
+        except (OSError, ValueError, subprocess.SubprocessError, IndexError):
+            pass
+
+    return metrics
+
 
 class PiDisplayApp:
     def __init__(self, fullscreen: bool = False, headless: bool = False):
@@ -557,6 +725,8 @@ class PiDisplayApp:
         # Data
         self.telemetry = TelemetryData()
         self.settings = Settings()  # demo_mode is controlled via settings.demo_mode
+        self._settings_last = None
+        self._load_settings()
         
         # Sound manager
         self.sound = SoundManager(self.settings.volume)
@@ -600,6 +770,10 @@ class PiDisplayApp:
         
         # Web remote server (for phone control)
         self.web_server = None
+        self.web_port = 5000
+        self.web_host = None
+        self._system_metrics_cache = None
+        self._system_metrics_at = 0.0
         
         # Bluetooth link (SPP/BLE) for the car app when the USB tether is not connected
         self.bt_link = None
@@ -645,12 +819,10 @@ class PiDisplayApp:
         # Initialize MPG calculator (works in both demo and real mode)
         if MPG_CALCULATOR_AVAILABLE and MPGCalculator:
             print("  Initializing MPG calculator...")
-            # Use cross-platform data directory
-            import os
-            if os.name == 'nt':  # Windows
-                data_dir = os.path.join(os.path.dirname(__file__), '..', '..', '..', 'data')
-            else:  # Linux/Pi
-                data_dir = "/home/pi/MX5-Telemetry/data"
+            # Repo-relative on every OS; on the Pi this resolves to
+            # /home/pi/MX5-Telemetry/data without hardcoding the checkout path.
+            data_dir = os.path.abspath(os.path.join(
+                os.path.dirname(__file__), '..', '..', '..', 'data'))
             self.mpg_calculator = MPGCalculator(data_dir=data_dir)
             self.mpg_calculator.start()
             print(f"  ✓ MPG calculator started (avg: {self.mpg_calculator.average_mpg:.1f} MPG)")
@@ -834,6 +1006,7 @@ class PiDisplayApp:
                     'fps': int(fields.get('FPS', 0)),
                     'last_id': fields.get('LAST', ''),
                     'full_rpm': int(fields.get('FULL', 0)),
+                    'start_rpm': int(fields.get('START', 0)),
                     'dim': fields.get('DIM') == '1',
                     'enabled': fields.get('EN', '1') == '1',
                     'color_mode': int(fields.get('MODE', 0)),
@@ -926,8 +1099,17 @@ class PiDisplayApp:
         if WEB_SERVER_AVAILABLE and WebRemoteServer:
             print("  Initializing web remote server...")
             self.web_server = WebRemoteServer(self)
-            self.web_server.start(port=5000)
-            print("  ✓ Web remote server initialized (see logs for bind address)")
+            try:
+                port = int(os.environ.get('MX5_WEB_PORT', '5000'))
+                if not 1 <= port <= 65535:
+                    raise ValueError('port out of range')
+            except ValueError:
+                print(f"  Invalid MX5_WEB_PORT={os.environ.get('MX5_WEB_PORT')!r}; using 5000")
+                port = 5000
+            self.web_server.start(port=port)
+            self.web_port = port
+            self.web_host = getattr(self.web_server, 'host', None)
+            print(f"  ✓ Web remote server initialized on port {port}")
         else:
             print("  ✗ Web server not available - install flask and flask-socketio")
     
@@ -1059,12 +1241,14 @@ class PiDisplayApp:
             if 1 <= new_seq <= LED_SEQ_COUNT:
                 self.settings.led_sequence = new_seq
                 self._send_led_sequence_to_arduino()
+                self._save_led_settings()
             changed = True
         elif name == "timeout":
             # Screen timeout - Pi doesn't use this currently but store it
             pass
         
         if changed:
+            self._save_settings()
             print(f"Pi: Setting synced from ESP32 - {name}={value}")
     
     def _on_esp32_selection_change(self, index: int):
@@ -1147,6 +1331,28 @@ class PiDisplayApp:
         state_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                  '..', '..', '..', 'state')
         return os.path.abspath(os.path.join(state_dir, 'led_settings.json'))
+
+    @staticmethod
+    def _settings_path() -> str:
+        return default_settings_path()
+
+    def _load_settings(self):
+        """Restore brightness/volume/units/theme/etc across Pi restarts."""
+        applied = load_persisted_settings(self._settings_path(), self.settings)
+        if applied:
+            print(f"Pi: Restored {len(applied)} settings from settings.json")
+        self._settings_last = settings_payload(self.settings)
+
+    def _save_settings(self):
+        """Persist non-LED settings, skipping no-op slider updates."""
+        payload = settings_payload(self.settings)
+        if payload == getattr(self, '_settings_last', None):
+            return
+        try:
+            save_persisted_settings(self._settings_path(), self.settings)
+            self._settings_last = payload
+        except Exception as e:
+            print(f"Pi: Could not save settings: {e}")
 
     LED_PERSISTED_KEYS = (
         'led_enabled', 'led_color_mode', 'led_sequence', 'led_brightness',
@@ -1239,18 +1445,21 @@ class PiDisplayApp:
     def _load_car_image(self):
 
         """Load and prepare car silhouette image for TPMS display"""
-        # Try multiple possible paths for the car image
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
         possible_paths = [
-            os.path.join(os.path.dirname(__file__), '..', '..', '..', 'display', 'output-onlinepngtools.png'),
-            os.path.join(os.path.dirname(__file__), '..', 'assets', 'car_topdown.png'),
-            '/home/pi/MX5-Telemetry/display/output-onlinepngtools.png',
-            'C:/Users/tanne/Documents/Github/MX5-Telemetry/display/output-onlinepngtools.png',
+            os.path.join(repo_root, 'display', 'output-onlinepngtools.png'),
+            os.path.join(repo_root, 'resources', 'car_topdown.png'),
         ]
         
         for path in possible_paths:
             try:
                 if os.path.exists(path):
-                    img = pygame.image.load(path).convert_alpha()
+                    # convert_alpha() needs a video mode, which headless mode deliberately
+                    # has not set. The loaded PNG already carries per-pixel alpha, so it
+                    # can be scaled and blitted directly there.
+                    img = pygame.image.load(path)
+                    if not self.headless:
+                        img = img.convert_alpha()
                     # Scale for full TPMS screen (target ~200px wide)
                     scale = 200 / img.get_width()
                     new_w = 200
@@ -1978,6 +2187,7 @@ class PiDisplayApp:
             self._sync_setting_to_esp32("led_sequence", self.settings.led_sequence)
             # Also send to Arduino via ESP32 serial handler
             self._send_led_sequence_to_arduino()
+            self._save_led_settings()
         elif sel == 9:  # Clutch Display Mode
             # Cycle through modes: 0=Gear#, 1='C', 2='S', 3='-'
             new_mode = self.settings.clutch_display_mode + delta
@@ -1987,6 +2197,7 @@ class PiDisplayApp:
                 new_mode = 3
             self.settings.clutch_display_mode = new_mode
             self._sync_setting_to_esp32("clutch_display_mode", self.settings.clutch_display_mode)
+        self._save_settings()
     
     def _sync_setting_to_esp32(self, name: str, value):
         """Send a single setting to ESP32 for synchronization"""
@@ -2040,9 +2251,9 @@ class PiDisplayApp:
         # with a made-up "/ 25" divisor - so demo mode showed a speed that contradicted
         # the gear beside it.
         est = getattr(self, '_demo_gear_estimator', None)
-        if est is None:
+        if est is None and GearEstimator is not None:
             est = self._demo_gear_estimator = GearEstimator()
-        mph_per_1k = est.MPH_PER_1000_RPM.get(self.telemetry.gear, 0)
+        mph_per_1k = est.MPH_PER_1000_RPM.get(self.telemetry.gear, 0) if est else 0
         # mph = (rpm / 1000) * mph-per-1000-rpm, so 4000 rpm in 1st is ~19 mph.
         self.telemetry.speed_kmh = (int((self.telemetry.rpm / 1000.0) * mph_per_1k / 0.621371)
                                     if mph_per_1k > 0 else 0)
@@ -2288,24 +2499,13 @@ class PiDisplayApp:
         info_x = indicator_x - 10
         info_y = indicator_y + 80
         
-        # Network IP
-        try:
-            import subprocess
-            result = subprocess.run(['hostname', '-I'], capture_output=True, text=True)
-            ip_addr = result.stdout.strip().split()[0] if result.stdout.strip() else "N/A"
-        except:
-            ip_addr = "N/A"
+        # Network IP and CPU temperature come from the same 1 s cache as the System
+        # page; spawning `hostname -I` from the 60 FPS overview render was costly.
+        metrics = self._get_system_metrics()
+        ip_addr = metrics['ip_addr']
+        cpu_temp_f = metrics['cpu_temp_f']
         txt = self.font_tiny.render(f"IP: {ip_addr}", True, COLOR_GRAY)
         self.screen.blit(txt, (info_x, info_y))
-        
-        # CPU Temperature
-        try:
-            with open('/sys/class/thermal/thermal_zone0/temp', 'r') as f:
-                cpu_temp_c = int(f.read()) / 1000.0
-                cpu_temp_f = cpu_temp_c * 9/5 + 32
-        except:
-            cpu_temp_c = 0
-            cpu_temp_f = 0
         temp_color = COLOR_RED if cpu_temp_f > 175 else COLOR_YELLOW if cpu_temp_f > 150 else COLOR_GRAY
         txt = self.font_tiny.render(f"CPU: {cpu_temp_f:.0f}°F", True, temp_color)
         self.screen.blit(txt, (info_x, info_y + 15))
@@ -3133,79 +3333,31 @@ class PiDisplayApp:
         txt = self.font_small.render(status_txt, True, status_color)
         self.screen.blit(txt, txt.get_rect(center=(PI_WIDTH // 2, PI_HEIGHT - 20)))
     
+    def _get_system_metrics(self):
+        """Return cached Pi diagnostics, refreshed at most once a second."""
+        now = time.monotonic()
+        if (self._system_metrics_cache is None
+                or now - self._system_metrics_at >= SYSTEM_METRICS_INTERVAL):
+            self._system_metrics_cache = collect_system_metrics()
+            self._system_metrics_at = now
+        return self._system_metrics_cache
+
     def _render_system(self):
         """System screen - Raspberry Pi hardware diagnostics"""
         TOP = 55
-        
-        # Get Pi system info
-        import subprocess
-        
-        # CPU Temperature
-        try:
-            with open('/sys/class/thermal/thermal_zone0/temp', 'r') as f:
-                cpu_temp_c = int(f.read().strip()) / 1000.0
-                cpu_temp_f = cpu_temp_c * 9.0 / 5.0 + 32.0
-        except:
-            cpu_temp_c = 0
-            cpu_temp_f = 0
-        
-        # CPU Usage
-        try:
-            with open('/proc/stat', 'r') as f:
-                cpu_line = f.readline()
-                cpu_parts = cpu_line.split()[1:5]
-                idle = int(cpu_parts[3])
-                total = sum(int(x) for x in cpu_parts)
-                # This is instantaneous, not averaged
-                cpu_usage = 100 - (idle * 100 / total) if total > 0 else 0
-        except:
-            cpu_usage = 0
-        
-        # Memory info
-        try:
-            with open('/proc/meminfo', 'r') as f:
-                lines = f.readlines()
-                mem_total = int(lines[0].split()[1]) / 1024  # MB
-                mem_free = int(lines[1].split()[1]) / 1024   # MB
-                mem_available = int(lines[2].split()[1]) / 1024  # MB
-                mem_used_pct = (1 - mem_available / mem_total) * 100 if mem_total > 0 else 0
-        except:
-            mem_total = 0
-            mem_available = 0
-            mem_used_pct = 0
-        
-        # Disk usage
-        try:
-            result = subprocess.run(['df', '-h', '/'], capture_output=True, text=True)
-            lines = result.stdout.strip().split('\n')
-            if len(lines) > 1:
-                parts = lines[1].split()
-                disk_total = parts[1]
-                disk_used_pct = parts[4].replace('%', '')
-            else:
-                disk_total = "?"
-                disk_used_pct = 0
-        except:
-            disk_total = "?"
-            disk_used_pct = 0
-        
-        # Uptime
-        try:
-            with open('/proc/uptime', 'r') as f:
-                uptime_secs = int(float(f.read().split()[0]))
-                hours = uptime_secs // 3600
-                mins = (uptime_secs % 3600) // 60
-        except:
-            hours = 0
-            mins = 0
-        
-        # Network IP
-        try:
-            result = subprocess.run(['hostname', '-I'], capture_output=True, text=True)
-            ip_addr = result.stdout.strip().split()[0] if result.stdout.strip() else "N/A"
-        except:
-            ip_addr = "N/A"
-        
+        metrics = self._get_system_metrics()
+
+        cpu_temp_c = metrics['cpu_temp_c']
+        cpu_temp_f = metrics['cpu_temp_f']
+        mem_used_pct = metrics['mem_used_pct']
+        mem_available = metrics['mem_available_mb']
+        disk_total = metrics['disk_total']
+        disk_used_pct = metrics['disk_used_pct']
+        uptime_secs = metrics['uptime_secs']
+        hours = uptime_secs // 3600
+        mins = (uptime_secs % 3600) // 60
+        ip_addr = metrics['ip_addr']
+
         # Card layout - 2 columns, 5 rows (smaller cards to fit)
         card_w = 370
         card_h = 65  # Reduced from 75 to fit 5 rows
@@ -3243,10 +3395,7 @@ class PiDisplayApp:
         pygame.draw.rect(self.screen, COLOR_PURPLE, (left_x, y, 5, card_h))
         txt = self.font_tiny.render("DISK USAGE", True, COLOR_GRAY)
         self.screen.blit(txt, (left_x + 15, y + 5))
-        try:
-            disk_pct = int(disk_used_pct)
-        except:
-            disk_pct = 0
+        disk_pct = disk_used_pct
         disk_color = COLOR_RED if disk_pct > 90 else COLOR_YELLOW if disk_pct > 75 else COLOR_PURPLE
         txt = self.font_small.render(f"{disk_pct}% (Total: {disk_total})", True, disk_color)
         self.screen.blit(txt, (left_x + 15, y + 28))
@@ -3256,8 +3405,17 @@ class PiDisplayApp:
         pygame.draw.rect(self.screen, COLOR_ACCENT, (right_x, y, 5, card_h))
         txt = self.font_tiny.render("WEB REMOTE", True, COLOR_GRAY)
         self.screen.blit(txt, (right_x + 15, y + 5))
-        # Show web server URL with port
-        web_url = f"{ip_addr}:5000" if ip_addr != "N/A" else "N/A"
+        # Show the address the server is actually reachable at, with its real port.
+        web_port = getattr(self, 'web_port', 5000)
+        bind = getattr(self, 'web_host', None) or ''
+        if self.web_server is None:
+            web_url = "N/A"
+        elif bind in ('127.0.0.1', 'localhost', '::1'):
+            web_url = f"localhost:{web_port}"
+        elif bind in ('', '0.0.0.0', '::'):
+            web_url = f"{ip_addr}:{web_port}" if ip_addr != "N/A" else "localhost:%d" % web_port
+        else:
+            web_url = f"{bind}:{web_port}"
         txt = self.font_small.render(web_url, True, COLOR_ACCENT)
         self.screen.blit(txt, (right_x + 15, y + 28))
         
@@ -3284,28 +3442,23 @@ class PiDisplayApp:
         txt = self.font_tiny.render("POWER STATUS", True, COLOR_GRAY)
         self.screen.blit(txt, (right_x + 15, y + 5))
         
-        # Check throttle status via vcgencmd
-        try:
-            result = subprocess.run(['vcgencmd', 'get_throttled'], capture_output=True, text=True)
-            throttle_hex = result.stdout.strip().split('=')[1] if '=' in result.stdout else '0x0'
-
-            throttle_val = int(throttle_hex, 16)
-            
-            # Bit meanings: 0=undervoltage, 1=arm freq capped, 2=throttled, 3=soft temp limit
-            undervoltage = throttle_val & 0x1
-            throttled = throttle_val & 0x4
-            
-            if undervoltage:
-                power_status = "LOW VOLTAGE!"
-                power_color = COLOR_RED
-            elif throttled:
-                power_status = "THROTTLED"
-                power_color = COLOR_YELLOW
-            else:
-                power_status = "5V OK"
-                power_color = COLOR_GREEN
-        except:
+        # Throttle flags from the cached metrics read: bit 0 = under-voltage now,
+        # bits 1-2 = currently capped/throttled, bits 16-18 = occurred since boot.
+        throttle_val = metrics['throttle']
+        if throttle_val is None:
             power_status = "5V (est)"
+            power_color = COLOR_GREEN
+        elif throttle_val & 0x1:
+            power_status = "LOW VOLTAGE!"
+            power_color = COLOR_RED
+        elif throttle_val & 0x6:
+            power_status = "THROTTLED"
+            power_color = COLOR_YELLOW
+        elif throttle_val & 0x70000:
+            power_status = "PAST UV/THROTTLE"
+            power_color = COLOR_YELLOW
+        else:
+            power_status = "5V OK"
             power_color = COLOR_GREEN
         
         txt = self.font_small.render(power_status, True, power_color)

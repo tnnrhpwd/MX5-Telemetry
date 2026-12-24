@@ -83,7 +83,7 @@ class Factory:
 def make_link(mode='spp', spp_factory=None, ble_factory=None, tick=0.01,
               retry_initial=0.01, retry_max=0.02):
     """A BtLink with a token (so it will start) and test-sized timings."""
-    return BtLink(object(), mode=mode, token='secret',
+    return BtLink(object(), mode=mode, token='example-secret',
                   spp_factory=spp_factory or Factory(),
                   ble_factory=ble_factory or Factory(),
                   supervisor_tick=tick, retry_initial=retry_initial,
@@ -209,6 +209,44 @@ def test_start_after_stop_is_immediate_and_works():
         assert factory.calls == 2
     finally:
         link.stop()
+
+
+def test_backoff_is_measured_from_the_end_of_a_slow_failure():
+    """A BLE start can block for tens of seconds; the retry pause must follow it, not
+    be already overdue when the failure returns (which retried on the next tick)."""
+    class SlowFail(FakeTransport):
+        def start(self):
+            time.sleep(0.08)
+            raise RuntimeError('registration timed out')
+
+    def factory(**kwargs):
+        return SlowFail()
+
+    link = make_link(spp_factory=factory, retry_initial=0.05, retry_max=0.05)
+    link._ensure('spp', link._start_spp)
+    finished = time.monotonic()
+    assert link._retry_at['spp'] >= finished + 0.04, \
+        'backoff was measured from before the slow start and had already expired'
+
+
+def test_a_failed_start_stops_a_partially_started_transport():
+    """A start that raises after binding/spawning must be stopped before retrying."""
+    class Partial(FakeTransport):
+        def start(self):
+            self.started = True
+            raise RuntimeError('publish failed half way')
+
+    made = []
+
+    def factory(**kwargs):
+        transport = Partial()
+        made.append(transport)
+        return transport
+
+    link = make_link(spp_factory=factory)
+    link._ensure('spp', link._start_spp)
+    assert made and made[0].started and made[0].stopped, \
+        'partially started transport was abandoned without stop()'
 
 
 def test_a_stop_while_starting_adopts_nothing():

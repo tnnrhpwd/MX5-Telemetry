@@ -74,6 +74,12 @@ class VoltageMonitor:
             self._read_adc_voltage()
         except Exception as e:
             print(f"VoltageMonitor: Failed to initialize ADS1115: {e}")
+            if self._bus is not None:
+                try:
+                    self._bus.close()
+                except Exception:
+                    pass
+                self._bus = None
             return False
 
         self._running = True
@@ -83,11 +89,17 @@ class VoltageMonitor:
         return True
 
     def stop(self):
-        """Stop the background reading thread."""
+        """Stop the background reading thread and release the I2C bus."""
         self._running = False
         if self._thread:
             self._thread.join(timeout=2.0)
             self._thread = None
+        if self._bus is not None:
+            try:
+                self._bus.close()
+            except Exception:
+                pass
+            self._bus = None
 
     def _read_adc_voltage(self):
         """Trigger a single-shot read on AIN0 and return voltage."""

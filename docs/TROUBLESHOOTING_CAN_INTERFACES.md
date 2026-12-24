@@ -1,6 +1,6 @@
 # CAN Interface Mapping Troubleshooting
 
-**Issue:** Coolant showing 0°F and Oil showing WARNING despite good CAN bus data reaching MCP2515 modules.
+**Issue:** Coolant showing 0Â°F and Oil showing WARNING despite good CAN bus data reaching MCP2515 modules.
 
 **Root Cause:** The Linux kernel CAN interface names (can0/can1) are assigned based on SPI device order (spi0.0/spi0.1), NOT based on which bus they're physically connected to. This can cause software to read from the wrong interface.
 
@@ -33,7 +33,7 @@ Look at the `RX: packets` count. One interface will have many packets (100k+), t
 **Check can1 at 500kbps (HS-CAN speed):**
 ```bash
 sudo ip link set can1 down
-sudo ip link set can1 up type can bitrate 500000 listen-only on
+sudo ip link set can1 up type can bitrate 500000 listen-only off
 timeout 3 candump can1 | head -10
 ```
 
@@ -91,7 +91,7 @@ self.ms_can = can.interface.Bus(
 )
 ```
 
-**If your system has opposite wiring:** Swap `'can0'` ↔ `'can1'` in the code above.
+**If your system has opposite wiring:** Swap `'can0'` â†” `'can1'` in the code above.
 
 ### File 2: Boot CAN Setup Script
 
@@ -107,26 +107,31 @@ self.ms_can = can.interface.Bus(
 sleep 2
 
 # ACTUAL WIRING: HS-CAN is on can1 (spi0.0, CE0)
+# HS-CAN must transmit: OBD-II MAF/ambient PIDs are request/response (0x7DF).
 if ip link show can1 > /dev/null 2>&1; then
-    ip link set can1 up type can bitrate 500000 restart-ms 100 listen-only on
-    echo "can1 (HS-CAN) up at 500kbps (listen-only, auto-restart)"
+    ip link set can1 down 2>/dev/null || true
+    ip link set can1 type can bitrate 500000 restart-ms 100 listen-only off
+    ip link set can1 up
+    echo "can1 (HS-CAN) up at 500kbps (transmit enabled, auto-restart)"
 else
     echo "can1 not found - check MCP2515 wiring"
 fi
 
 # ACTUAL WIRING: MS-CAN is on can0 (spi0.1, CE1)
 if ip link show can0 > /dev/null 2>&1; then
-    ip link set can0 up type can bitrate 125000 restart-ms 100 listen-only on
+    ip link set can0 down 2>/dev/null || true
+    ip link set can0 type can bitrate 125000 restart-ms 100 listen-only on
+    ip link set can0 up
     echo "can0 (MS-CAN) up at 125kbps (listen-only, auto-restart)"
 else
     echo "can0 not found - check MCP2515 wiring"
 fi
 ```
 
-**To update this file on the Pi:**
-1. Edit `pi/mx5-can-setup.sh` in the repo
-2. Copy to Pi: `scp pi/mx5-can-setup.sh pi@192.168.1.23:/tmp/`
-3. Install: `ssh pi@192.168.1.23 "sudo mv /tmp/mx5-can-setup.sh /usr/local/bin/mx5-can-setup.sh && sudo chmod +x /usr/local/bin/mx5-can-setup.sh"`
+**To update this file on the Pi:** do not hand-copy it. Deploy from the PC with
+`.\scripts\push-hardware.ps1 -Targets pi -Force`, which pulls the commit, installs
+`pi/mx5-can-setup.sh` to `/usr/local/bin/` and `pi/mx5-can.service` to systemd, restarts
+the service, and verifies the Pi health check.
 
 ---
 
@@ -136,10 +141,10 @@ fi
 
 ```bash
 ssh pi@192.168.1.23
-sudo systemctl restart mx5-display
+sudo systemctl restart mx5-can.service && sudo systemctl restart mx5-display
 ```
 
-Check if coolant now shows correct temperature (not 0°F).
+Check if coolant now shows correct temperature (not 0Â°F).
 
 ### Permanent Fix
 
@@ -153,13 +158,13 @@ sudo ip link set can1 down
 sudo /usr/local/bin/mx5-can-setup.sh
 
 # Restart display service
-sudo systemctl restart mx5-display
+sudo systemctl restart mx5-can.service && sudo systemctl restart mx5-display
 
 # Verify it's working
 sudo journalctl -u mx5-display -n 20 --no-pager | grep Coolant
 ```
 
-You should see `Coolant=XX°F` (not 0°F) and `Oil=OK` (not WARNING).
+You should see `Coolant=XXÂ°F` (not 0Â°F) and `Oil=OK` (not WARNING).
 
 ### Reboot Test
 
@@ -183,9 +188,9 @@ Should still show correct temperature after reboot.
 | can1 | spi0.0 | GPIO 8 (CE0) | GPIO 25 | **Higher SPI device number = can1** |
 
 The interface name (can0/can1) is assigned by the kernel based on **SPI device order**, NOT based on:
-- ❌ Which GPIO CS pin it uses
-- ❌ Which CAN bus (HS/MS) it's physically connected to
-- ❌ The order in /boot/config.txt
+- âŒ Which GPIO CS pin it uses
+- âŒ Which CAN bus (HS/MS) it's physically connected to
+- âŒ The order in /boot/config.txt
 
 **This means:** The software must be configured to match whatever interface names the kernel assigns.
 

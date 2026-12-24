@@ -6,6 +6,15 @@ Run this before starting the simulator to check for issues.
 import os
 import sys
 
+# The check marks below are UTF-8; a Windows console defaults to cp1252 and
+# would raise UnicodeEncodeError on the first line of output.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, 'reconfigure'):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace')
+        except (ValueError, OSError):
+            pass
+
 print("="*70)
 print("Testing Arduino LED Config Parser")
 print("="*70)

@@ -51,5 +51,5 @@ android {
 // moving. The parked flavor could build without it, but keeping one dependency
 // set means one source set. Everything else (HTTP, JSON) comes from the platform.
 dependencies {
-    implementation 'androidx.car.app:app:1.4.0'
+    implementation 'androidx.car.app:app:1.7.0'
 }

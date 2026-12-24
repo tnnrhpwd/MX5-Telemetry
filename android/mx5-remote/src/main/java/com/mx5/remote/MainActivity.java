@@ -31,6 +31,8 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * MX5 Remote on the car screen.
@@ -119,6 +121,12 @@ public class MainActivity extends Activity implements Screen.Host {
      */
     private PiClient pi;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    /** Serialises Bluetooth chain rebuilds so an older reconnect cannot overwrite a newer one. */
+    private final ExecutorService btControl = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "pi-bt-control");
+        t.setDaemon(true);
+        return t;
+    });
 
     /**
      * Where the Bluetooth transports get their device, and why they cannot have one.
@@ -145,6 +153,7 @@ public class MainActivity extends Activity implements Screen.Host {
     private LinearLayout rail;
     private FrameLayout contentHost;
     private TextView linkPill, footerLeft, footerRight, themeButton, schemeButton, edgeButton;
+    private TextView mastheadTitle, mastheadEyebrow;
     private final List<TextView> railChips = new ArrayList<>();
     private final List<View> railItems = new ArrayList<>();
     private final List<View> railMarkers = new ArrayList<>();
@@ -245,14 +254,18 @@ public class MainActivity extends Activity implements Screen.Host {
         palette = Palette.of(schemeId, dark);
 
         root = Ui.column(this);
-        // A scheme tint at the top gives the page an atmosphere. A fully flat page
-        // reads as unbranded and makes the panels look pasted on rather than placed.
-        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{palette.pageGlow(), palette.page}));
-        // The left margin is S4 plus the edge inset: the head unit's own button bar lands on
-        // exactly this column, and the row of page names is the first thing it eats.
-        root.setPadding(Ui.dp(this, Ui.S4 + edgeInset()), Ui.dp(this, Ui.S3),
-                Ui.dp(this, Ui.S4), Ui.dp(this, Ui.S3));
+        // Transparent: the AmbientBackgroundView behind it paints the animated gradient
+        // ground, and the glass panes/tiles let it show through.
+        root.setBackgroundColor(0x00000000);
+        if (narrow) {
+            root.setPadding(Ui.dp(this, Ui.S5), Ui.dp(this, Ui.S5),
+                    Ui.dp(this, Ui.S5), Ui.dp(this, Ui.S4));
+        } else {
+            // The left margin is S4 plus the edge inset: the head unit's own button bar lands on
+            // exactly this column, and the row of page names is the first thing it eats.
+            root.setPadding(Ui.dp(this, Ui.S4 + edgeInset()), Ui.dp(this, Ui.S3),
+                    Ui.dp(this, Ui.S4), Ui.dp(this, Ui.S3));
+        }
 
         root.addView(buildTopBar());
 
@@ -290,25 +303,27 @@ public class MainActivity extends Activity implements Screen.Host {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(buildFooter());
 
+        // Ambient ground first, then the UI, then the phone drawer on top. On the car the
+        // rail carries navigation, so there is no drawer layer.
+        FrameLayout frame = new FrameLayout(this);
+        frame.addView(new AmbientBackgroundView(this, palette), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        frame.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         if (narrow) {
-            // The drawer covers the whole shell, so it needs a container above `root`
-            // rather than a slot inside it. On the car the rail makes it unnecessary.
-            FrameLayout shell = new FrameLayout(this);
-            shell.addView(root, new FrameLayout.LayoutParams(
+            frame.addView(buildDrawer(), new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
-            shell.addView(buildDrawer(), new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
-            setContentView(shell);
         } else {
-            setContentView(root);
             // Drop the phone-only views so a build is never holding two shells.
             drawerHost = null;
             drawerScrim = null;
             drawerPanel = null;
             drawerDestViews = null;
         }
+        setContentView(frame);
         showScreen(currentIndex, false);
         updateLink();
     }
@@ -329,7 +344,7 @@ public class MainActivity extends Activity implements Screen.Host {
         // Tapping anywhere outside closes it, which is what makes a dropdown feel
         // dismissible rather than modal.
         drawerScrim = new View(this);
-        drawerScrim.setBackgroundColor(0x99000000);
+        drawerScrim.setBackgroundColor(palette.drawerScrim());
         drawerScrim.setOnClickListener(v -> closeDrawer());
         drawerHost.addView(drawerScrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -337,17 +352,20 @@ public class MainActivity extends Activity implements Screen.Host {
 
         drawerPanel = Ui.column(this);
         LinearLayout panel = (LinearLayout) drawerPanel;
-        panel.setBackground(Ui.rounded(this, palette.panel, 14f));
-        panel.setPadding(Ui.dp(this, Ui.S4), Ui.dp(this, Ui.S5),
-                Ui.dp(this, Ui.S4), Ui.dp(this, Ui.S5));
+        panel.setBackground(Ui.glassPanel(this, palette, 22f));
+        panel.setElevation(Ui.dp(this, 12));
+        panel.setPadding(Ui.dp(this, Ui.S4), Ui.dp(this, Ui.S6),
+                Ui.dp(this, Ui.S4), Ui.dp(this, Ui.S6));
         // Swallow taps so they do not fall through to the scrim and close the drawer.
         panel.setClickable(true);
 
         drawerDestViews = new TextView[screens.length];
         for (int g = 0; g < DRAWER_GROUPS.length; g++) {
-            TextView group = Ui.caps(this, Ui.TYPE_EYEBROW, palette.textDim);
+            TextView group = Ui.caps(this, Ui.eyebrow(this), palette.primary);
+            group.setLetterSpacing(0.16f);
             group.setText(DRAWER_GROUP_NAMES[g]);
-            group.setPadding(0, Ui.dp(this, g == 0 ? Ui.S2 : Ui.S4), 0, Ui.dp(this, Ui.S2));
+            group.setPadding(Ui.dp(this, Ui.S3), Ui.dp(this, g == 0 ? Ui.S2 : Ui.S5),
+                    Ui.dp(this, Ui.S3), Ui.dp(this, Ui.S2));
             panel.addView(group);
 
             for (int idx : DRAWER_GROUPS[g]) {
@@ -365,19 +383,18 @@ public class MainActivity extends Activity implements Screen.Host {
         // The display controls live here rather than in the header. That is where the
         // reference project keeps the chrome, and it is what lets the phone header stay a
         // single uncluttered line: a title, the link state, and this button.
-        TextView display = Ui.caps(this, Ui.TYPE_EYEBROW, palette.textDim);
+        TextView display = Ui.caps(this, Ui.eyebrow(this), palette.primary);
+        display.setLetterSpacing(0.16f);
         display.setText("Display");
-        display.setPadding(0, Ui.dp(this, Ui.S4), 0, Ui.dp(this, Ui.S2));
+        display.setPadding(Ui.dp(this, Ui.S3), Ui.dp(this, Ui.S5), Ui.dp(this, Ui.S3), Ui.dp(this, Ui.S2));
         panel.addView(display);
 
         TextView scheme = drawerRow(
-                "Scheme: " + Palette.SCHEMES[Palette.indexOf(schemeId)].name, palette.accent);
+                "Scheme: " + Palette.SCHEMES[Palette.indexOf(schemeId)].name + " \u203a",
+                palette.accent);
         scheme.setOnClickListener(v -> {
-            schemeId = Palette.SCHEMES[(Palette.indexOf(schemeId) + 1)
-                    % Palette.SCHEMES.length].id;
-            prefs.edit().putString("scheme", schemeId).apply();
-            rebuildUi();
-            pushThemeToPi();
+            closeDrawer();
+            openScreen(SettingsScreen.class);
         });
         panel.addView(scheme);
 
@@ -390,20 +407,21 @@ public class MainActivity extends Activity implements Screen.Host {
         });
         panel.addView(theme);
 
-        TextView appGroup = Ui.caps(this, Ui.TYPE_EYEBROW, palette.textDim);
+        TextView appGroup = Ui.caps(this, Ui.eyebrow(this), palette.primary);
+        appGroup.setLetterSpacing(0.16f);
         appGroup.setText("App");
-        appGroup.setPadding(0, Ui.dp(this, Ui.S4), 0, Ui.dp(this, Ui.S2));
+        appGroup.setPadding(Ui.dp(this, Ui.S3), Ui.dp(this, Ui.S5), Ui.dp(this, Ui.S3), Ui.dp(this, Ui.S2));
         panel.addView(appGroup);
 
         TextView quit = drawerRow("Exit", palette.bad);
         quit.setOnClickListener(v -> exitApp());
         panel.addView(quit);
 
-        int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.72);
+        int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.78);
         FrameLayout.LayoutParams pp = new FrameLayout.LayoutParams(
                 width, ViewGroup.LayoutParams.WRAP_CONTENT);
         pp.gravity = Gravity.TOP | Gravity.END;
-        pp.topMargin = Ui.dp(this, 52);
+        pp.topMargin = Ui.dp(this, 60);
         pp.rightMargin = Ui.dp(this, Ui.S4);
         drawerHost.addView(panel, pp);
 
@@ -415,11 +433,11 @@ public class MainActivity extends Activity implements Screen.Host {
 
     /** One row in the drawer. Full width, so the whole line is the target. */
     private TextView drawerRow(String text, int color) {
-        TextView row = Ui.label(this, Ui.TYPE_BODY, color);
+        TextView row = Ui.label(this, Ui.body(this), color);
         row.setText(text);
-        row.setPadding(Ui.dp(this, Ui.S3), Ui.dp(this, Ui.S5),
-                Ui.dp(this, Ui.S3), Ui.dp(this, Ui.S5));
-        row.setBackground(Ui.ripple(this, Ui.haze(palette.accent), 0x00000000, 9f));
+        row.setPadding(Ui.dp(this, Ui.S4), Ui.dp(this, Ui.S5),
+                Ui.dp(this, Ui.S4), Ui.dp(this, Ui.S5));
+        row.setBackground(Ui.ripple(this, Ui.haze(palette.accent), 0x00000000, 12f));
         row.setClickable(true);
         row.setFocusable(true);
         return row;
@@ -436,11 +454,12 @@ public class MainActivity extends Activity implements Screen.Host {
                 Ui.dp(this, Ui.S3), Ui.dp(this, Ui.S4));
         // The bars alone come to about 28dp. A control you tap with a thumb needs to be
         // nearer 48, so the target is padded out even though the glyph stays small.
-        b.setMinimumWidth(Ui.dp(this, 48));
-        b.setMinimumHeight(Ui.dp(this, 48));
+        b.setMinimumWidth(Ui.dp(this, 46));
+        b.setMinimumHeight(Ui.dp(this, 46));
         b.setClickable(true);
         b.setFocusable(true);
-        b.setBackground(Ui.ripple(this, Ui.haze(palette.text), palette.track, 99f));
+        b.setBackground(Ui.ripple(this, Ui.haze(palette.text),
+                Palette.alpha(palette.track, palette.dark ? 0.62f : 0.85f), 99f));
         b.setOnClickListener(v -> toggleDrawer());
         for (int i = 0; i < 3; i++) {
             View bar = new View(this);
@@ -500,26 +519,37 @@ public class MainActivity extends Activity implements Screen.Host {
 
     private View buildTopBar() {
         LinearLayout bar = Ui.row(this);
-        bar.setPadding(0, 0, 0, Ui.dp(this, Ui.S1));
+        bar.setPadding(0, 0, 0, Ui.dp(this, Ui.S4));
 
-        TextView title = Ui.label(this, Ui.TYPE_DISPLAY, palette.accent);
-        title.setTypeface(Ui.bold());
-        title.setLetterSpacing(-0.01f);
-        title.setText("MX5 Remote");
+        // Editorial masthead: brand eyebrow, the current screen as a big display title,
+        // and the two-hue accent rule from the portfolio's page headers.
+        LinearLayout brand = Ui.column(this);
+        mastheadEyebrow = Ui.caps(this, Ui.eyebrow(this), palette.primary);
+        mastheadEyebrow.setLetterSpacing(0.18f);
+        mastheadEyebrow.setText("MX5 TELEMETRY");
+        mastheadTitle = Ui.label(this, Ui.display(this), palette.text);
+        mastheadTitle.setTypeface(Ui.bold());
+        mastheadTitle.setLetterSpacing(-0.025f);
+        mastheadTitle.setSingleLine(true);
+        mastheadTitle.setText(screen != null ? screen.title() : "MX5 Remote");
+        brand.addView(mastheadEyebrow);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tp.topMargin = Ui.dp(this, Ui.S1);
+        brand.addView(mastheadTitle, tp);
+        brand.addView(Ui.accentRule(this, palette, narrow ? 38 : 32, 3));
 
-        linkPill = Ui.caps(this, Ui.TYPE_EYEBROW, palette.textDim);
-        linkPill.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4));
+        linkPill = Ui.caps(this, Ui.eyebrow(this), palette.textDim);
+        linkPill.setTypeface(Ui.bold());
+        linkPill.setPadding(Ui.dp(this, 11), Ui.dp(this, 6), Ui.dp(this, 11), Ui.dp(this, 6));
         LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pillParams.leftMargin = Ui.dp(this, Ui.S4);
+        pillParams.bottomMargin = Ui.dp(this, Ui.S3);
 
-        schemeButton = topButton("Scheme");
-        schemeButton.setOnClickListener(v -> {
-            schemeId = Palette.SCHEMES[(Palette.indexOf(schemeId) + 1) % Palette.SCHEMES.length].id;
-            prefs.edit().putString("scheme", schemeId).apply();
-            rebuildUi();
-            pushThemeToPi();
-        });
+        // Opens the Settings picker with every scheme in one grid; no click-to-cycle.
+        schemeButton = topButton("Scheme \u203a");
+        schemeButton.setOnClickListener(v -> openScreen(SettingsScreen.class));
 
         themeButton = topButton(dark ? "Light" : "Dark");
         themeButton.setOnClickListener(v -> {
@@ -535,13 +565,12 @@ public class MainActivity extends Activity implements Screen.Host {
         edgeButton = topButton(edgeLabel());
         edgeButton.setOnClickListener(v -> cycleEdge());
 
-        bar.addView(title);
+        bar.addView(brand, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bar.addView(linkPill, pillParams);
-        bar.addView(Ui.gap(this));
         if (narrow) {
-            // Scheme and theme have moved into the drawer, so the phone header is one line:
-            // the title, the link state, and the way in. No battery or clock here either, for
-            // the same reason no other phone app draws them: the OS already does.
+            // Scheme and theme have moved into the drawer; the phone header is the
+            // masthead, the link state, and the way in.
             bar.addView(hamburgerButton());
         } else {
             bar.addView(buildStatusChip());
@@ -554,12 +583,15 @@ public class MainActivity extends Activity implements Screen.Host {
     }
 
     private TextView topButton(String text) {
-        TextView b = Ui.caps(this, Ui.TYPE_EYEBROW, palette.text);
+        TextView b = Ui.caps(this, Ui.eyebrow(this), palette.text);
         b.setText(text);
         b.setPadding(Ui.dp(this, 12), Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 6));
         b.setClickable(true);
         b.setFocusable(true);
-        b.setBackground(Ui.rounded(this, palette.track, 99f));
+        GradientDrawable d = Ui.rounded(this, Palette.alpha(palette.track,
+                palette.dark ? 0.72f : 0.90f), 99f);
+        d.setStroke(Math.max(1, Ui.dp(this, 1)), palette.tileEdge());
+        b.setBackground(d);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = Ui.dp(this, Ui.S2);
@@ -848,9 +880,10 @@ public class MainActivity extends Activity implements Screen.Host {
         LinearLayout bar = Ui.row(this);
         bar.setPadding(0, Ui.dp(this, Ui.S2), 0, 0);
 
-        footerLeft = Ui.label(this, Ui.TYPE_EYEBROW, palette.textDim);
-        footerRight = Ui.tnum(Ui.caps(this, Ui.TYPE_EYEBROW, palette.primary));
+        footerLeft = Ui.label(this, Ui.eyebrow(this), palette.textDim);
+        footerRight = Ui.tnum(Ui.caps(this, Ui.eyebrow(this), palette.primary));
         footerRight.setTypeface(Ui.bold());
+        footerRight.setLetterSpacing(0.10f);
 
         bar.addView(footerLeft);
         bar.addView(Ui.gap(this));
@@ -869,6 +902,15 @@ public class MainActivity extends Activity implements Screen.Host {
         View content = screen.build(this, palette, this);
         contentHost.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        if (mastheadTitle != null) {
+            mastheadTitle.setText(screen.title());
+        }
+        if (!reduceMotion()) {
+            content.setAlpha(0f);
+            content.setTranslationY(Ui.dp(this, 10));
+            content.animate().alpha(1f).translationY(0f).setDuration(220).start();
+        }
 
         updateRail();
         updateDrawer();
@@ -1101,7 +1143,9 @@ public class MainActivity extends Activity implements Screen.Host {
         if (linkPill != null) {
             linkPill.setText(text);
             linkPill.setTextColor(color);
-            linkPill.setBackground(Ui.rounded(this, palette.washOf(color), 99f));
+            GradientDrawable pill = Ui.rounded(this, palette.washOf(color), 99f);
+            pill.setStroke(Math.max(1, Ui.dp(this, 1)), Palette.alpha(color, 0.45f));
+            linkPill.setBackground(pill);
         }
         if (footerLeft != null) {
             footerLeft.setText(pi.isConfigured() ? linkSummary() : "No Pi set up, see System");
@@ -1184,14 +1228,20 @@ public class MainActivity extends Activity implements Screen.Host {
 
     @Override
     public void applyConnection(String address, String token) {
-        pi.configure(address, token);
-        // The Bluetooth transports carry the token they were built with, so a new one has
-        // to reach them explicitly. Without this a token typed in here worked over the
-        // tether and was refused over Bluetooth, which reads as "Bluetooth is broken" and
-        // could only be cleared by restarting the app.
-        pi.setBluetooth(this, btDevices, token);
         prefs.edit().putString("address", address).putString("token", token).apply();
-        refreshNow();
+        // Rebuilding the Bluetooth transports closes the old ones; close() waits for an
+        // in-flight socket exchange up to its connect timeout. Doing that on the UI thread
+        // could freeze the app for several seconds when Connect is tapped mid-poll, so the
+        // reconfigure runs on its own worker.
+        btControl.execute(() -> {
+            String currentAddress = prefs.getString("address", PiClient.DEFAULT_ADDRESS);
+            String currentToken = prefs.getString("token", "");
+            pi.configure(currentAddress, currentToken);
+            // The Bluetooth transports carry the token they were built with, so a new one
+            // has to reach them explicitly.
+            pi.setBluetooth(this, btDevices, currentToken);
+            refreshNow();
+        });
     }
 
     @Override
@@ -1218,6 +1268,22 @@ public class MainActivity extends Activity implements Screen.Host {
 
     @Override
     public void reapplyTheme() {
+        pushThemeToPi();
+    }
+
+    @Override
+    public String currentScheme() {
+        return schemeId;
+    }
+
+    @Override
+    public void setScheme(String schemeId) {
+        if (schemeId == null || schemeId.equals(this.schemeId)) {
+            return;
+        }
+        this.schemeId = schemeId;
+        prefs.edit().putString("scheme", schemeId).apply();
+        rebuildUi();
         pushThemeToPi();
     }
 
@@ -1317,10 +1383,14 @@ public class MainActivity extends Activity implements Screen.Host {
             return;
         }
         // Rebuild the chain either way: the transports cache their readiness, so a grant
-        // would otherwise not take effect until the next launch.
-        pi.setBluetooth(this, btDevices, prefs.getString("token", ""));
-        pi.preferTransport(prefs.getString(KEY_LAST_TRANSPORT, ""));
-        updateLink();
+        // would otherwise not take effect until the next launch. Off the UI thread for the
+        // same reason applyConnection is: closing an old transport can wait out an
+        // in-flight connect.
+        btControl.execute(() -> {
+            pi.setBluetooth(this, btDevices, prefs.getString("token", ""));
+            pi.preferTransport(prefs.getString(KEY_LAST_TRANSPORT, ""));
+            handler.post(this::updateLink);
+        });
     }
 
     /**
@@ -1379,6 +1449,7 @@ public class MainActivity extends Activity implements Screen.Host {
         if (pi != null) {
             PiLink.release(pi);
         }
+        btControl.shutdownNow();
         super.onDestroy();
     }
 

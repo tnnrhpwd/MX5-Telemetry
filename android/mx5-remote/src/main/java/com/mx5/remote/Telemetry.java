@@ -48,6 +48,8 @@ public final class Telemetry {
     /** False when the Pi has no MAF/speed reading: the UI shows "--", not 0.0. */
     public boolean instantMpgValid;
     public double averageMpg;
+    /** Where averageMpg came from: "maf", "fuel_gauge" or "estimated". */
+    public String averageMpgSource = "";
     public int rangeMiles;
 
     public boolean checkEngine;
@@ -86,6 +88,7 @@ public final class Telemetry {
         public int fps;
         public int sequence;
         public int fullRpm;
+        public int startRpm;
         public int colorMode;
         public int shiftRpm;
         public int shiftHz;
@@ -133,6 +136,7 @@ public final class Telemetry {
         instantMpg = t.instantMpg;
         instantMpgValid = t.instantMpgValid;
         averageMpg = t.averageMpg;
+        averageMpgSource = t.averageMpgSource;
         rangeMiles = t.rangeMiles;
         checkEngine = t.checkEngine;
         absWarning = t.absWarning;
@@ -199,6 +203,7 @@ public final class Telemetry {
         t.instantMpg = o.optDouble("instant_mpg");
         t.instantMpgValid = o.optBoolean("instant_mpg_valid", t.instantMpg > 0.0);
         t.averageMpg = o.optDouble("average_mpg");
+        t.averageMpgSource = o.optString("average_mpg_source", "");
         t.rangeMiles = o.optInt("range_miles");
 
         t.checkEngine = o.optBoolean("check_engine_light");
@@ -245,6 +250,7 @@ public final class Telemetry {
         led.fps = o.optInt("fps");
         led.sequence = o.optInt("sequence");
         led.fullRpm = o.optInt("full_rpm");
+        led.startRpm = o.optInt("start_rpm");
         led.colorMode = o.optInt("color_mode");
         led.shiftRpm = o.optInt("shift_rpm");
         led.shiftHz = o.optInt("shift_hz");
@@ -304,8 +310,8 @@ public final class Telemetry {
      * proof the car is rolling backwards.
      *
      * The explicit flag and {@code gear == -1} are honoured first, so a screen is right
-     * whichever of the three reaches it. Nothing else may override it - not the neutral
-     * bit, which comes from a frame whose range semantics have never been confirmed.
+     * whichever of the three reaches it. The {@code gear != 0} veto keeps a car rolling
+     * backwards in neutral on {@code N}; negative speed while in gear is reverse.
      *
      * This used to be re-implemented per screen, and one of those copies tested neutral
      * before reverse - which is how the in-motion screen could show "N" while the car was
@@ -313,7 +319,7 @@ public final class Telemetry {
      */
     public boolean isReverse() {
         if (inReverse || gear == -1) return true;
-        return speedKmh < 0;
+        return speedKmh < 0 && gear != 0;
     }
 
     /**

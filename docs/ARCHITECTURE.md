@@ -25,7 +25,7 @@ The MX5 Telemetry system uses a **three-device architecture** with centralized d
 │  Raspberry Pi 4B (Hub)                                      │
 │      ├──► ESP32-S3 (Serial) ──► Display + TPMS + IMU       │
 │      ├──► Arduino (Serial) ────► LED sequence commands      │
-│      └──► Pioneer (HDMI) ──────► Full dashboard            │
+│      └──► Android Auto (USB/BT) ► MX5 Drive dashboard      │
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -34,7 +34,7 @@ The MX5 Telemetry system uses a **three-device architecture** with centralized d
 
 | Device | Primary Role | Secondary Role | Location |
 |--------|-------------|----------------|----------|
-| **Raspberry Pi 4B** | CAN hub & data processor | Settings cache & HDMI output | Hidden (console/trunk) |
+| **Raspberry Pi 4B** | CAN hub & data processor | Settings cache, web remote & Bluetooth link | Hidden (console/trunk) |
 | **ESP32-S3 Display** | Gauge display | BLE TPMS & G-force IMU | Stock oil gauge hole |
 | **Arduino Nano** | RPM LED controller | Direct CAN for low latency | Gauge cluster bezel |
 
@@ -173,7 +173,7 @@ The Pi maintains all user settings and syncs to devices on startup:
 
 **Note:** Audio/volume steering wheel buttons (CAN ID 0x240) are NOT transmitted on the accessible MS-CAN bus. Only cruise control buttons (CAN ID 0x250) can be read. Navigation uses cruise buttons exclusively.
 
-See [PI_DISPLAY_INTEGRATION.md](PI_DISPLAY_INTEGRATION.md) for complete CAN message decoding.
+See [CAN_MANUAL.md](CAN_MANUAL.md) for complete CAN message decoding.
 
 ---
 
@@ -333,7 +333,7 @@ See [hardware/HARDWARE.md](hardware/HARDWARE.md) for complete wiring diagrams, p
 | Failure Scenario | System Response |
 |------------------|----------------|
 | **Pi crashes** | Arduino LEDs continue working (direct CAN), ESP32 shows last known data |
-| **ESP32 disconnects** | Pi HDMI display continues, no TPMS/G-force data |
+| **ESP32 disconnects** | Pi app, web remote and Bluetooth link continue; no TPMS/G-force forwarding |
 | **Arduino disconnects** | No LED strip, rest of system functions |
 | **CAN bus error** | Error animation on LEDs, "CAN OFFLINE" on displays |
 | **TPMS sensor low battery** | Warning shown on display, sensor still reports |
@@ -363,7 +363,7 @@ See [hardware/HARDWARE.md](hardware/HARDWARE.md) for complete wiring diagrams, p
 ## Related Documentation
 
 - **Hardware:** [hardware/HARDWARE.md](hardware/HARDWARE.md)
-- **Build:** [BUILD_AND_UPLOAD.md](BUILD_AND_UPLOAD.md)
+- **Build & deploy:** [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)
 - **Deploy:** [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)
 - **Features:** [LED_SYSTEM.md](LED_SYSTEM.md)
 - **Development:** [development/DEVELOPMENT_GUIDE.md](development/DEVELOPMENT_GUIDE.md)

@@ -346,12 +346,22 @@ class LinkService:
             else:
                 return {'success': False, 'error': 'Unknown setting'}, 400
 
+            # Persist non-LED settings (LED keys save through _push_led).
+            save_settings = getattr(app, '_save_settings', None)
+            if callable(save_settings):
+                save_settings()
+
             # Sync to ESP32 if available
             if app.esp32_handler:
                 app._sync_settings_to_esp32()
 
             return {'success': True, 'name': name, 'value': value}, 200
 
+        except (TypeError, ValueError):
+            # A malformed client value (e.g. brightness="abc") is a bad request, not
+            # a server failure. Returning 500 here made every app see "Internal error".
+            logger.warning("Invalid value for setting %r: %r", name, value)
+            return {'success': False, 'error': 'Invalid value for %s' % name}, 400
         except Exception:
             logger.exception("Failed to update setting %r", name)
             return {'success': False, 'error': 'Internal error'}, 500

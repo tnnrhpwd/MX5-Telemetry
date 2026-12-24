@@ -9,7 +9,9 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
@@ -55,6 +57,43 @@ public final class Ui {
     /** Letter spacing for the uppercase micro-labels. */
     public static final float TRACK_CAPS = 0.12f;
 
+    /**
+     * Phone type scale. The parked phone is the primary surface: give the editorial
+     * masthead and the big readouts room to breathe. The car canvas keeps the compact
+     * scale above because its height is fixed at 367dp.
+     */
+    public static final float PHONE_TYPE_DISPLAY = 30f;
+    public static final float PHONE_TYPE_TITLE = 18f;
+    public static final float PHONE_TYPE_VALUE = 34f;
+    public static final float PHONE_TYPE_BODY = 13f;
+    public static final float PHONE_TYPE_LABEL = 11f;
+    public static final float PHONE_TYPE_EYEBROW = 9f;
+
+    /** Responsive type helpers: phone scale in portrait, compact car scale otherwise. */
+    public static float display(Context c) {
+        return Screen.isNarrow(c) ? PHONE_TYPE_DISPLAY : TYPE_DISPLAY;
+    }
+
+    public static float title(Context c) {
+        return Screen.isNarrow(c) ? PHONE_TYPE_TITLE : TYPE_TITLE;
+    }
+
+    public static float value(Context c) {
+        return Screen.isNarrow(c) ? PHONE_TYPE_VALUE : TYPE_VALUE;
+    }
+
+    public static float body(Context c) {
+        return Screen.isNarrow(c) ? PHONE_TYPE_BODY : TYPE_BODY;
+    }
+
+    public static float labelSize(Context c) {
+        return Screen.isNarrow(c) ? PHONE_TYPE_LABEL : TYPE_LABEL;
+    }
+
+    public static float eyebrow(Context c) {
+        return Screen.isNarrow(c) ? PHONE_TYPE_EYEBROW : TYPE_EYEBROW;
+    }
+
     // -------------------------------------------------------------- spacing scale
 
     public static final int S1 = 2;
@@ -62,6 +101,8 @@ public final class Ui {
     public static final int S3 = 6;
     public static final int S4 = 8;
     public static final int S5 = 12;
+    public static final int S6 = 16;
+    public static final int S7 = 20;
 
     // ------------------------------------------------------------------ primitives
 
@@ -75,6 +116,79 @@ public final class Ui {
         d.setShape(GradientDrawable.RECTANGLE);
         d.setColor(color);
         d.setCornerRadius(dp(c, radiusDp));
+        return d;
+    }
+
+    /**
+     * Translucent glass pane used behind a wide panel. The ambient ground moves behind
+     * it, so the pane is alpha-blended rather than a solid slab.
+     */
+    public static GradientDrawable glassPanel(Context c, Palette p, float radiusDp) {
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{p.glassTop(), p.glassLow()});
+        d.setCornerRadius(dp(c, radiusDp));
+        d.setStroke(Math.max(1, dp(c, 1)), p.glassEdge());
+        return d;
+    }
+
+    /** Translucent glass tile: the surface a readout or control sits on. */
+    public static GradientDrawable glassCard(Context c, Palette p, float radiusDp) {
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{p.tileTop(), p.tileLow()});
+        d.setCornerRadius(dp(c, radiusDp));
+        d.setStroke(Math.max(1, dp(c, 1)), p.tileEdge());
+        return d;
+    }
+
+    /** The two-hue accent gradient: masthead rule, primary actions, progress fills. */
+    public static GradientDrawable accentGradient(Context c, Palette p, float radiusDp) {
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{p.accent, p.primary});
+        d.setCornerRadius(dp(c, radiusDp));
+        return d;
+    }
+
+    /** A glass card container for a hero widget (the dial, the g-force pad, a control group). */
+    public static LinearLayout glassBox(Context c, Palette p, float radiusDp) {
+        LinearLayout box = column(c);
+        box.setBackground(glassCard(c, p, radiusDp));
+        box.setPadding(dp(c, S5), dp(c, S5), dp(c, S5), dp(c, S5));
+        box.setElevation(dp(c, 2));
+        return box;
+    }
+
+    /** A one-line accent rule, for the masthead and panel headings. */
+    public static View accentRule(Context c, Palette p, int widthDp, int heightDp) {
+        View v = new View(c);
+        v.setBackground(accentGradient(c, p, 99f));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(c, widthDp), dp(c, heightDp));
+        lp.topMargin = dp(c, 4);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    /** A progress fill: the semantic color with a subtle bright end for depth. */
+    public static GradientDrawable barGradient(Context c, int color) {
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{color, Palette.lift(color, 0.28f)});
+        d.setCornerRadius(dp(c, 99));
+        return d;
+    }
+
+    /** The soft scheme-tinted wash at the top of a wide panel. */
+    public static GradientDrawable headerBg(Context c, Palette p, int accentColor, float radiusDp,
+                                            boolean topOnly) {
+        int top = Palette.mix(p.panel, accentColor, p.dark ? 0.24f : 0.12f);
+        int low = Palette.mix(p.panel, p.dark ? p.page : 0xFFFFFFFF, p.dark ? 0.12f : 0.02f);
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Palette.alpha(top, p.dark ? 0.88f : 0.94f),
+                        Palette.alpha(low, p.dark ? 0.78f : 0.88f)});
+        float r = dp(c, radiusDp);
+        if (topOnly) {
+            d.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        } else {
+            d.setCornerRadius(r);
+        }
         return d;
     }
 
@@ -244,6 +358,7 @@ public final class Ui {
 
         public final LinearLayout body;
         private final LinearLayout head;
+        private ScrollView scroller;
         private final Palette palette;
         private final TextView eyebrow;
         private final TextView title;
@@ -254,28 +369,65 @@ public final class Ui {
             accent = accentColor;
             palette = p;
             setOrientation(VERTICAL);
-            setBackground(rounded(c, p.panel, 12f));
+            boolean phone = Screen.isNarrow(c);
+            float radius = phone ? 22f : 16f;
+
+            // On the phone the screen itself is the pane: the masthead already names the
+            // page, so the content floats directly on the ambient ground as glass cards.
+            // On the car canvas the panel stays a pane with its own heading.
+            if (!phone) {
+                setBackground(glassPanel(c, p, radius));
+                setElevation(dp(c, 3));
+            } else {
+                setBackgroundColor(0x00000000);
+            }
 
             head = row(c);
-            head.setBackground(roundedTop(c,
-                    Palette.mix(p.panel, accentColor, p.dark ? 0.26f : 0.16f), 12f));
-            head.setPadding(dp(c, 10), dp(c, 7), dp(c, 10), dp(c, 7));
+            head.setBackground(headerBg(c, p, accentColor, radius, !phone));
+            head.setPadding(dp(c, phone ? 0 : S5), dp(c, phone ? 0 : S4),
+                    dp(c, phone ? 0 : S5), dp(c, phone ? 0 : S4));
 
             LinearLayout titles = column(c);
-            eyebrow = caps(c, TYPE_EYEBROW, p.textDim);
+            eyebrow = caps(c, eyebrow(c), p.textDim);
             eyebrow.setText(eyebrowText);
-            title = label(c, TYPE_TITLE, accentColor);
+            title = label(c, title(c), p.text);
             title.setTypeface(bold());
             title.setText(titleText);
             titles.addView(eyebrow);
             titles.addView(title);
+            if (!phone) {
+                titles.addView(accentRule(c, p, 28, 2));
+            }
             head.addView(titles, wex(1f, ViewGroup.LayoutParams.WRAP_CONTENT));
-            addView(head, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            if (!phone) {
+                addView(head, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
 
             body = column(c);
-            body.setPadding(dp(c, 10), dp(c, 10), dp(c, 10), dp(c, 10));
+            int pad = phone ? 0 : dp(c, S5);
+            body.setPadding(pad, pad, pad, pad);
             addView(body, fillHeight());
+        }
+
+        /**
+         * Put the body inside a ScrollView, for pages whose content is taller than the
+         * 367dp car panel. The child is measured with an unspecified height there, so
+         * weighted 0-height children collapse: pages using this must give their content
+         * natural height (wrap_content, or wrap_content plus weight for fillers).
+         */
+        public void setBodyScrolls(boolean scroll) {
+            if (!scroll || scroller != null) {
+                return;
+            }
+            removeView(body);
+            scroller = new ScrollView(getContext());
+            scroller.setFillViewport(false);
+            scroller.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+            scroller.addView(body, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            addView(scroller, fillHeight());
         }
 
         public void setTitle(String text) {
@@ -292,9 +444,10 @@ public final class Ui {
          */
         public void setAccent(int accentColor) {
             accent = accentColor;
-            title.setTextColor(accentColor);
-            head.setBackground(roundedTop(getContext(),
-                    Palette.mix(palette.panel, accentColor, palette.dark ? 0.26f : 0.16f), 12f));
+            title.setTextColor(palette.text);
+            Context c = getContext();
+            boolean phone = Screen.isNarrow(c);
+            head.setBackground(headerBg(c, palette, accentColor, phone ? 22f : 16f, !phone));
         }
 
         public int accent() {
@@ -311,55 +464,105 @@ public final class Ui {
         /** Severity of a value, for coloring it from the palette. */
         public static final int OK = 0, CAUTION = 1, FAULT = 2;
 
+        private final Context ctx;
+        private final Palette palette;
         private final TextView value;
         private final TextView unit;
         private final TextView caption;
         private final int normalColor;
         private final int cautionColor;
         private final int faultColor;
+        private boolean statusMode;
 
         public Stat(Context c, Palette p, String captionText, String unitText) {
             super(c);
+            ctx = c;
+            palette = p;
             setOrientation(VERTICAL);
             // Centers the caption and value as a block, so a tile that has been given
             // extra height reads as a card rather than as text stuck to the top.
             setGravity(Gravity.CENTER_VERTICAL);
-            setBackground(rounded(c, p.tile, 9f));
-            setPadding(dp(c, 9), dp(c, 7), dp(c, 9), dp(c, 7));
+            boolean phone = Screen.isNarrow(c);
+            setBackground(glassCard(c, p, phone ? 16f : 10f));
+            setPadding(dp(c, phone ? 14 : 9), dp(c, phone ? 12 : 7),
+                    dp(c, phone ? 14 : 9), dp(c, phone ? 12 : 7));
+            if (phone) {
+                setElevation(dp(c, 1));
+            }
             normalColor = p.text;
             cautionColor = p.warn;
             faultColor = p.bad;
 
-            caption = caps(c, TYPE_EYEBROW, p.textDim);
+            caption = caps(c, eyebrow(c), p.textDim);
             caption.setText(captionText);
 
             LinearLayout valueRow = row(c);
             valueRow.setGravity(Gravity.BOTTOM);
-            value = tnum(label(c, TYPE_VALUE, p.text));
+            value = tnum(label(c, value(c), p.text));
             value.setTypeface(bold());
-            unit = label(c, TYPE_LABEL, p.textDim);
+            value.setLetterSpacing(-0.02f);
+            unit = label(c, labelSize(c), p.textDim);
             unit.setText(unitText);
             LinearLayout.LayoutParams up = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            up.leftMargin = dp(c, 3);
-            up.bottomMargin = dp(c, 4);
+            up.leftMargin = dp(c, 4);
+            up.bottomMargin = dp(c, phone ? 5 : 4);
             valueRow.addView(value);
             valueRow.addView(unit, up);
 
             LinearLayout.LayoutParams vp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            vp.topMargin = dp(c, 1);
+            vp.topMargin = dp(c, phone ? 3 : 1);
             addView(caption);
             addView(valueRow, vp);
         }
 
+        /**
+         * Make this tile a status readout (UP, OK, OFF, LINKED...) rather than a
+         * measurement. The label becomes the loud element and the state becomes a small
+         * tinted pill underneath it: a dashboard full of giant "OK"s made the thing being
+         * reported look like a footnote.
+         */
+        public Stat asStatus() {
+            statusMode = true;
+            boolean phone = Screen.isNarrow(ctx);
+            caption.setTextSize(phone ? 15f : 11f);
+            caption.setLetterSpacing(0.07f);
+            caption.setTypeface(bold());
+            caption.setTextColor(palette.text);
+            caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            value.setTextSize(body(ctx));
+            value.setLetterSpacing(0.06f);
+            value.setAllCaps(true);
+            value.setPadding(dp(ctx, 8), dp(ctx, 3), dp(ctx, 8), dp(ctx, 3));
+            unit.setVisibility(GONE);
+            applyStatusPill(normalColor);
+            return this;
+        }
+
+        private void applyStatusPill(int color) {
+            if (!statusMode) {
+                return;
+            }
+            GradientDrawable d = rounded(ctx,
+                    Palette.alpha(color, palette.dark ? 0.20f : 0.12f), 99f);
+            d.setStroke(Math.max(1, dp(ctx, 1)), Palette.alpha(color, 0.42f));
+            value.setBackground(d);
+            value.setTextColor(color);
+            value.setTypeface(bold());
+        }
+
         public void set(String text) {
             value.setText(text);
+            applyStatusPill(normalColor);
         }
 
         public void set(String text, int color) {
-            value.setTextColor(color);
             value.setText(text);
+            applyStatusPill(color);
+            if (!statusMode) {
+                value.setTextColor(color);
+            }
         }
 
         /**
@@ -368,12 +571,19 @@ public final class Ui {
          * invisible on the light one, so severity rather than color is what callers say.
          */
         public void setLevel(String text, int severity) {
-            value.setTextColor(severity == FAULT ? faultColor
-                    : severity == CAUTION ? cautionColor : normalColor);
+            int color = severity == FAULT ? faultColor
+                    : severity == CAUTION ? cautionColor : normalColor;
             value.setText(text);
+            applyStatusPill(color);
+            if (!statusMode) {
+                value.setTextColor(color);
+            }
         }
 
         public void setUnit(String text) {
+            if (statusMode) {
+                return;
+            }
             unit.setText(text);
         }
     }
@@ -394,9 +604,9 @@ public final class Ui {
             setOrientation(VERTICAL);
 
             LinearLayout head = row(c);
-            TextView label = label(c, TYPE_LABEL, p.textDim);
+            TextView label = label(c, labelSize(c), p.textDim);
             label.setText(labelText);
-            value = tnum(label(c, TYPE_LABEL, color));
+            value = tnum(label(c, labelSize(c), color));
             value.setTypeface(bold());
             head.addView(label);
             head.addView(gap(c));
@@ -407,14 +617,15 @@ public final class Ui {
             // The fill and the remainder are sibling weights, so setting a value is
             // two LayoutParams writes and never touches the view tree.
             LinearLayout track = row(c);
-            track.setBackground(rounded(c, p.track, 99f));
+            track.setBackground(rounded(c, Palette.alpha(p.track, p.dark ? 0.78f : 0.90f), 99f));
             fill = new View(c);
-            fill.setBackground(rounded(c, color, 99f));
+            fill.setBackground(barGradient(c, color));
             rest = new View(c);
             track.addView(fill, wex(1f, ViewGroup.LayoutParams.MATCH_PARENT));
             track.addView(rest, wex(9f, ViewGroup.LayoutParams.MATCH_PARENT));
-            LinearLayout.LayoutParams tp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 8));
-            tp.topMargin = dp(c, 5);
+            LinearLayout.LayoutParams tp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(c, Screen.isNarrow(c) ? 10 : 8));
+            tp.topMargin = dp(c, 6);
             addView(track, tp);
 
             set(0f, "");
@@ -427,7 +638,7 @@ public final class Ui {
         public void set(float fraction, String valueText, int color) {
             float f = Math.max(0f, Math.min(1f, fraction));
             int weight = Math.max(1, Math.round(f * 100f));
-            fill.setBackground(rounded(ctx, color, 99f));
+            fill.setBackground(barGradient(ctx, color));
             fill.setLayoutParams(wex(weight, ViewGroup.LayoutParams.MATCH_PARENT));
             rest.setLayoutParams(wex(Math.max(1, 100 - weight),
                     ViewGroup.LayoutParams.MATCH_PARENT));
@@ -449,10 +660,10 @@ public final class Ui {
             ctx = c;
             palette = p;
             onColor = color;
-            setTextSize(TYPE_EYEBROW);
+            setTextSize(eyebrow(c));
             setTypeface(bold());
             setLetterSpacing(TRACK_CAPS);
-            setPadding(dp(c, 11), dp(c, 10), dp(c, 11), dp(c, 10));
+            setPadding(dp(c, 14), dp(c, 9), dp(c, 14), dp(c, 9));
             setClickable(true);
             setFocusable(true);
             render();
@@ -470,7 +681,14 @@ public final class Ui {
         private void render() {
             setText(isOn() ? "ON" : "OFF");
             setTextColor(on ? onColor : palette.textDim);
-            setBackground(rounded(ctx, on ? palette.washOf(onColor) : palette.track, 99f));
+            if (on) {
+                GradientDrawable d = rounded(ctx, palette.washOf(onColor), 99f);
+                d.setStroke(Math.max(1, dp(ctx, 1)), Palette.alpha(onColor, 0.45f));
+                setBackground(d);
+            } else {
+                setBackground(rounded(ctx, Palette.alpha(palette.track,
+                        palette.dark ? 0.85f : 0.90f), 99f));
+            }
         }
     }
 }

@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>MX5 car app mimic (700x367dp)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MX5 Android app preview</title>
 <!--
   The car app rendered in a browser at the head unit's real dp geometry, so the design can
   be iterated and screenshot without a phone.
@@ -10,6 +11,10 @@
   Open directly from disk; there is no build step and no server:
 
       android/mimic/index.html?screen=rpm&scheme=ocean&mode=light
+      android/mimic/index.html?narrow=1&drawer=1   (the phone shell with its menu open)
+
+  The rail on the car layout, the phone drawer, the title chips, and the controls
+  on Settings and LED Strip are clickable so this behaves like the installed app.
 
   700x367 is 919x480 at the car's 209dpi, which is the size Ui.java's dp maths actually
   lays out in: the old 800x480 canvas here was 113dp taller than the car, and three
@@ -23,11 +28,13 @@
 
   Run extract_tokens.py again after changing Palette.java or Ui.java.
 -->
-<link rel="stylesheet" href="mimic.css">
+<meta http-equiv="Cache-Control" content="no-store">
+<link rel="stylesheet" href="mimic.css?v=20261224a">
 </head>
 <body>
   <div id="device"></div>
-  <script src="tokens.js"></script>
-  <script src="mimic.js"></script>
+  <script src="tokens.js?v=20261224a"></script>
+  <script src="live.js?v=20261224a"></script>
+  <script src="mimic.js?v=20261224a"></script>
 </body>
 </html>

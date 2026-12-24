@@ -3,10 +3,19 @@
 // The theme class is painted before first frame by the inline script in
 // index.html; initTheme() below is the authority and owns the repaint.
 
-const TOKEN = new URLSearchParams(window.location.search).get('token')
-    || localStorage.getItem('mx5_token') || '';
+const PARAMS = new URLSearchParams(window.location.search);
+const URL_TOKEN = PARAMS.get('token');
+const TOKEN = URL_TOKEN || localStorage.getItem('mx5_token') || '';
 if (TOKEN) {
     localStorage.setItem('mx5_token', TOKEN);
+}
+// The token is persisted above; keep it out of the address bar so it does not
+// stay in browser history or get copied with the URL.
+if (URL_TOKEN !== null && window.history && window.history.replaceState) {
+    PARAMS.delete('token');
+    const query = PARAMS.toString();
+    window.history.replaceState({}, document.title,
+        window.location.pathname + (query ? '?' + query : '') + window.location.hash);
 }
 
 const AUTH_HEADERS = {
@@ -18,6 +27,8 @@ const SCREENS = ['Overview', 'RPM', 'TPMS', 'Engine', 'G-Force', 'Diagnostics', 
 
 let socket = null;
 let currentScreen = 0;
+let latestTelemetry = null;
+let currentSettings = {};
 let roofEditing = false;
 let roofSpeedTimer = null;
 
@@ -136,6 +147,7 @@ function initSocket() {
     socket.on('disconnect', () => setLinkState('down', 'Offline'));
 
     socket.on('status', (data) => {
+        if (data && data.settings) applySettings(data.settings);
         if (typeof data.screen === 'number') {
             updateCurrentScreen(data.screen);
         }
@@ -152,10 +164,10 @@ function initSocket() {
     });
 
     socket.on('setting_changed', (data) => {
-        if ('demo_mode' in data) {
-            const t = document.getElementById('toggle-demo');
-            if (t) t.checked = !!data.demo_mode;
-        }
+        if (!data) return;
+        const merged = Object.assign({}, currentSettings, data);
+        if ('demo_mode' in data) merged.demo_mode = !!data.demo_mode;
+        applySettings(merged);
     });
 
     socket.on('roof_changed', (data) => renderRoof(data));
@@ -195,6 +207,7 @@ function updateCurrentScreen(screen) {
     document.querySelectorAll('#screen-list .mx-chip').forEach((b) => {
         b.classList.toggle('is-active', Number(b.dataset.screen) === screen);
     });
+    renderScreen();
 }
 
 function changeScreen(screen) {
@@ -232,7 +245,6 @@ const SETTING_IDS = {
     'tire-psi': 'tire_low_psi',
     'tire-high-psi': 'tire_high_psi',
     'coolant-warn': 'coolant_warn',
-    'oil-warn': 'oil_warn',
     'led-seq': 'led_sequence',
     'clutch-mode': 'clutch_display_mode'
 };
@@ -305,6 +317,68 @@ function initSettings() {
                 .catch(() => showToast('Reset failed', 'error'));
         });
     }
+}
+
+function applySettings(settings) {
+    if (!settings) return;
+    currentSettings = Object.assign({}, currentSettings, settings);
+
+    const values = {
+        'brightness': ['brightness', Math.round],
+        'volume': ['volume', Math.round],
+        'shift-rpm': ['shift_rpm', Math.round],
+        'redline-rpm': ['redline_rpm', Math.round],
+        'tire-psi': ['tire_low_psi', null],
+        'tire-high-psi': ['tire_high_psi', null],
+        'coolant-warn': ['coolant_warn_f', Math.round],
+        'led-seq': ['led_sequence', Math.round],
+        'clutch-mode': ['clutch_display_mode', Math.round]
+    };
+
+    Object.keys(values).forEach((id) => {
+        const el = document.getElementById(id);
+        const key = values[id][0];
+        if (!el || !(key in currentSettings)) return;
+        const round = values[id][1];
+        const raw = currentSettings[key];
+        el.value = round ? String(round(raw)) : String(raw);
+        const out = document.getElementById(id + '-value');
+        if (!out) return;
+        if (id === 'led-seq') out.textContent = LED_NAMES[Number(raw)] || raw;
+        else if (id === 'clutch-mode') out.textContent = CLUTCH_NAMES[Number(raw)] || raw;
+        else out.textContent = el.value;
+    });
+
+    const checkboxes = [['toggle-demo', 'demo_mode'], ['toggle-mph', 'use_mph']];
+    checkboxes.forEach(([id, key]) => {
+        const el = document.getElementById(id);
+        if (el && (key in currentSettings)) el.checked = !!currentSettings[key];
+    });
+
+    renderScreen();
+}
+
+function loadStatus() {
+    fetch('/api/status', { headers: AUTH_HEADERS })
+        .then((r) => r.json())
+        .then((data) => {
+            if (data.settings) applySettings(data.settings);
+            if (typeof data.screen === 'number') updateCurrentScreen(data.screen);
+        })
+        .catch((err) => console.error('Status load failed:', err));
+}
+
+function loadTelemetry() {
+    fetch('/api/telemetry', { headers: AUTH_HEADERS })
+        .then((r) => {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+        })
+        .then((data) => {
+            latestTelemetry = data;
+            renderScreen();
+        })
+        .catch((err) => console.error('Telemetry load failed:', err));
 }
 
 function postSetting(name, value) {
@@ -473,6 +547,283 @@ function postRoofLink(url, successMsg) {
         });
 }
 
+/* --------------------------------------------------------------- telemetry */
+
+function esc(value) {
+    return String(value === null || value === undefined ? '' : value)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function asNum(value, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : (fallback || 0);
+}
+
+function fmt(value, digits) {
+    const n = Number(value);
+    if (value === null || value === undefined || !Number.isFinite(n)) return '--';
+    return n.toFixed(digits === undefined ? 0 : digits);
+}
+
+function useMph() {
+    return currentSettings.use_mph !== false && currentSettings.use_mph !== 0;
+}
+
+function speedReading(t) {
+    const kmh = Math.abs(asNum(t.speed_kmh));
+    return useMph() ? kmh * 0.621371 : kmh;
+}
+
+function speedUnit() {
+    return useMph() ? 'mph' : 'km/h';
+}
+
+function gearReading(t) {
+    if (t.is_in_reverse || (asNum(t.speed_kmh) < 0 && asNum(t.gear) !== 0 && !t.is_in_neutral)) {
+        return 'R';
+    }
+    if (t.is_in_neutral) return 'N';
+    return asNum(t.gear) > 0 ? String(t.gear) : '--';
+}
+
+function tile(label, value, detail, tone) {
+    return '<div class="mx-stat' + (tone ? ' is-' + tone : '') + '">'
+        + '<span class="mx-stat-label">' + esc(label) + '</span>'
+        + '<span class="mx-stat-value">' + esc(value) + '</span>'
+        + (detail ? '<span class="mx-stat-detail">' + esc(detail) + '</span>' : '')
+        + '</div>';
+}
+
+function pageNote(text, tone) {
+    return '<p class="mx-page-note' + (tone ? ' is-' + tone : '') + '">' + esc(text) + '</p>';
+}
+
+function bar(label, valueText, fraction, tone) {
+    const pct = Math.max(0, Math.min(100, fraction * 100));
+    return '<div class="mx-meter' + (tone ? ' is-' + tone : '') + '">'
+        + '<div class="mx-meter-head"><span class="mx-label">' + esc(label) + '</span>'
+        + '<span class="mx-value">' + esc(valueText) + '</span></div>'
+        + '<div class="mx-meter-track"><span class="mx-meter-fill" style="width:' + pct.toFixed(1) + '%"></span></div>'
+        + '</div>';
+}
+
+function lapText(ms) {
+    const n = asNum(ms);
+    if (n <= 0) return '--';
+    const total = n / 1000;
+    const minutes = Math.floor(total / 60);
+    const seconds = total - minutes * 60;
+    return (minutes > 0 ? minutes + ':' : '') + seconds.toFixed(2).padStart(minutes > 0 ? 5 : 0, '0');
+}
+
+function renderOverview(t) {
+    const speed = speedReading(t);
+    const avgUnit = t.average_mpg_source === 'estimated' ? 'est mpg' : 'mpg';
+    const coolantWarn = asNum(currentSettings.coolant_warn_f, 220);
+    const coolant = asNum(t.coolant_temp_f);
+    const fuel = asNum(t.fuel_level_percent);
+    const voltage = asNum(t.voltage);
+    const tires = Array.isArray(t.tire_pressure) ? t.tire_pressure : [];
+    const minPsi = tires.length ? Math.min.apply(null, tires.map((v) => asNum(v))) : 0;
+    const alerts = [t.check_engine_light, t.abs_warning, t.battery_warning, t.brake_warning,
+        t.airbag_warning, t.seatbelt_warning, t.door_ajar, !t.oil_status,
+        t.dtc_count > 0].filter(Boolean).length;
+
+    return '<div class="mx-stat-grid">'
+        + tile('Speed', fmt(speed, 0), speedUnit())
+        + tile('RPM', fmt(t.rpm, 0), gearReading(t) === '--' ? '' : 'Gear ' + gearReading(t))
+        + tile('Gear', gearReading(t), t.clutch_engaged ? 'Clutch in' : (t.is_in_neutral ? 'Neutral' : 'In gear'),
+            gearReading(t) === 'R' ? 'warn' : (gearReading(t) === 'N' ? '' : 'ok'))
+        + tile('Coolant', fmt(coolant, 0) + '\u00b0F', 'warn at ' + coolantWarn + '\u00b0F',
+            coolant <= 0 ? '' : (coolant >= coolantWarn ? 'bad' : 'ok'))
+        + tile('Fuel', fmt(fuel, 0) + '%', fmt(t.range_miles, 0) + ' mi range', fuel <= 15 ? 'warn' : '')
+        + tile('Battery', fmt(voltage, 1) + ' V', t.battery_warning ? 'Charging fault' : 'Charging system',
+            t.battery_warning || voltage < 12 ? 'bad' : (voltage < 12.5 ? 'warn' : 'ok'))
+        + tile('Average MPG', fmt(t.average_mpg, 1), avgUnit)
+        + tile('Instant MPG', t.instant_mpg_valid ? fmt(t.instant_mpg, 1) : '--', 'current consumption')
+        + tile('Tire pressure', minPsi > 0 ? fmt(minPsi, 1) + ' psi' : '--', 'lowest corner',
+            minPsi > 0 && minPsi < asNum(currentSettings.tire_low_psi, 28) ? 'bad' : '')
+        + tile('Alerts', String(alerts), alerts ? 'see Diagnostics' : 'all clear', alerts ? 'warn' : 'ok')
+        + '</div>'
+        + (t.demo_mode ? pageNote('Demo mode is active: these readings are simulated.', '') : '');
+}
+
+function renderRpm(t) {
+    const rpm = asNum(t.rpm);
+    const redline = Math.max(1, asNum(currentSettings.redline_rpm, 7200));
+    const shift = asNum(currentSettings.shift_rpm, 6500);
+    const throttle = asNum(t.throttle_percent);
+    const brake = asNum(t.brake_percent);
+    const rpmTone = rpm >= redline ? 'bad' : (rpm >= shift ? 'warn' : '');
+    return '<div class="mx-stat-grid">'
+        + tile('Engine speed', fmt(rpm, 0), 'rpm', rpmTone)
+        + tile('Speed', fmt(speedReading(t), 0), speedUnit())
+        + tile('Gear', gearReading(t), t.gear_estimated ? 'estimated' : 'reported')
+        + tile('Recommended gear', asNum(t.recommended_gear) > 0 ? String(t.recommended_gear) : '--', 'shift advisor')
+        + '</div>'
+        + bar('Engine speed', fmt(rpm, 0) + ' / ' + fmt(redline, 0) + ' rpm', rpm / redline, rpmTone)
+        + bar('Throttle', fmt(throttle, 0) + '%', throttle / 100)
+        + bar('Brake', fmt(brake, 0) + '%', brake / 100)
+        + pageNote('Shift light ' + fmt(shift, 0) + ' rpm \u00b7 Redline ' + fmt(redline, 0) + ' rpm');
+}
+
+function renderTpms(t) {
+    const names = ['FL', 'FR', 'RL', 'RR'];
+    const labels = { FL: 'Front left', FR: 'Front right', RL: 'Rear left', RR: 'Rear right' };
+    const pressures = Array.isArray(t.tire_pressure) ? t.tire_pressure : [];
+    const temps = Array.isArray(t.tire_temp) ? t.tire_temp : [];
+    const slips = Array.isArray(t.wheel_slip) ? t.wheel_slip : [];
+    const last = Array.isArray(t.tpms_last_update_str) ? t.tpms_last_update_str : [];
+    const low = asNum(currentSettings.tire_low_psi, 28);
+    const high = asNum(currentSettings.tire_high_psi, 36);
+
+    const tiles = names.map((name, i) => {
+        const psi = asNum(pressures[i]);
+        const temp = asNum(temps[i]);
+        const slip = asNum(slips[i]);
+        const tone = psi <= 0 ? '' : (psi < low ? 'bad' : (psi > high ? 'warn' : 'ok'));
+        const parts = [];
+        if (psi > 0) parts.push(fmt(temp, 0) + '\u00b0F');
+        if (slip > 0.5) parts.push(fmt(slip, 0) + '% slip');
+        if (last[i] && last[i] !== '--:--:--') parts.push(last[i]);
+        return tile(labels[name] + ' (' + name + ')', psi > 0 ? fmt(psi, 1) + ' psi' : '--', parts.join(' \u00b7 '), tone);
+    }).join('');
+
+    return '<div class="mx-stat-grid">' + tiles + '</div>'
+        + pageNote('TPMS link: ' + (t.tpms_connected ? 'connected' : 'no live feed')
+            + ' \u00b7 target ' + fmt(low, 1) + '\u2013' + fmt(high, 1) + ' psi',
+            t.tpms_connected ? 'ok' : '');
+}
+
+function renderEngine(t) {
+    const coolantWarn = asNum(currentSettings.coolant_warn_f, 220);
+    const coolant = asNum(t.coolant_temp_f);
+    const voltage = asNum(t.voltage);
+    const fuel = asNum(t.fuel_level_percent);
+    const coolantTone = coolant <= 0 ? '' : (coolant >= coolantWarn ? 'bad' : 'ok');
+    const voltageTone = t.battery_warning || voltage < 12 ? 'bad' : (voltage < 12.5 ? 'warn' : 'ok');
+    return '<div class="mx-stat-grid">'
+        + tile('Coolant temperature', fmt(coolant, 0) + '\u00b0F', 'warn at ' + coolantWarn + '\u00b0F', coolantTone)
+        + tile('Oil pressure', t.oil_status ? 'OK' : 'LOW', 'pressure switch', t.oil_status ? 'ok' : 'bad')
+        + tile('Battery voltage', fmt(voltage, 1) + ' V', t.battery_warning ? 'warning' : 'charging', voltageTone)
+        + tile('Fuel level', fmt(fuel, 0) + '%', fmt(t.range_miles, 0) + ' mi range', fuel <= 15 ? 'warn' : '')
+        + tile('Intake air', fmt(t.intake_temp_f, 0) + '\u00b0F', 'manifold')
+        + tile('Ambient air', fmt(t.ambient_temp_f, 0) + '\u00b0F', 'outside')
+        + tile('Mass air flow', fmt(t.maf, 2) + ' g/s', 'MAF sensor')
+        + tile('Instant MPG', t.instant_mpg_valid ? fmt(t.instant_mpg, 1) : '--', 'current')
+        + tile('Average MPG', fmt(t.average_mpg, 1), t.average_mpg_source === 'estimated' ? 'estimated' : (t.average_mpg_source || 'lifetime'))
+        + tile('Range', fmt(t.range_miles, 0) + ' mi', 'estimated distance')
+        + '</div>';
+}
+
+function renderGForce(t) {
+    const lat = asNum(t.g_lateral);
+    const lon = asNum(t.g_longitudinal);
+    const total = Math.hypot(lat, lon);
+    const latTone = Math.abs(lat) >= 1.0 ? 'warn' : '';
+    const lonTone = Math.abs(lon) >= 1.0 ? 'warn' : '';
+    return '<div class="mx-stat-grid">'
+        + tile('Lateral G', (lat >= 0 ? '+' : '') + fmt(lat, 2), lat >= 0 ? 'turning left' : 'turning right', latTone)
+        + tile('Longitudinal G', (lon >= 0 ? '+' : '') + fmt(lon, 2), lon >= 0 ? 'accelerating' : 'braking', lonTone)
+        + tile('Total G', fmt(total, 2), 'combined load')
+        + tile('Current lap', lapText(t.lap_time_ms), 'elapsed')
+        + tile('Best lap', lapText(t.best_lap_ms), 'best so far')
+        + '</div>'
+        + bar('Lateral', (lat >= 0 ? '+' : '') + fmt(lat, 2) + ' g', Math.abs(lat) / 1.5, latTone)
+        + bar('Longitudinal', (lon >= 0 ? '+' : '') + fmt(lon, 2) + ' g', Math.abs(lon) / 1.5, lonTone)
+        + pageNote('Use \u201cSet G-force zero\u201d in Settings to zero the sensor at the current position.');
+}
+
+function renderDiagnostics(t) {
+    const flags = [
+        ['Check engine', t.check_engine_light, 'bad'],
+        ['ABS', t.abs_warning, 'bad'],
+        ['Oil pressure', !t.oil_status, 'bad'],
+        ['Battery', t.battery_warning, 'bad'],
+        ['Brake', t.brake_warning, 'bad'],
+        ['Airbag', t.airbag_warning, 'bad'],
+        ['Seatbelt', t.seatbelt_warning, 'warn'],
+        ['Door ajar', t.door_ajar, 'warn'],
+        ['Traction active', t.traction_control_active, 'warn'],
+        ['Traction off', t.traction_control_off, 'warn'],
+        ['High beam', t.high_beam_on || t.high_beams_on, 'info'],
+        ['Fog lights', t.fog_light_on, 'info'],
+        ['Headlights', t.headlights_on, 'info']
+    ];
+    const tiles = flags.map(([label, on, tone]) =>
+        tile(label, on ? 'ON' : 'OFF', '', on ? tone : '')).join('');
+    const codes = Array.isArray(t.dtc_codes) ? t.dtc_codes : [];
+    const codeText = codes.length ? codes.map((c) => esc(c)).join(', ') : 'No stored trouble codes';
+    const count = asNum(t.dtc_count, codes.length);
+    const active = flags.filter((f) => f[1] && (f[2] === 'bad' || f[2] === 'warn')).length;
+    return '<div class="mx-stat-grid">'
+        + tile('Active warnings', String(active), active ? 'check the list below' : 'all clear', active ? 'warn' : 'ok')
+        + tile('Stored trouble codes', String(count), count ? 'see below' : 'none reported', count ? 'warn' : 'ok')
+        + tile('Wheel slip', fmt(Math.max.apply(null, [0].concat((t.wheel_slip || []).map((v) => asNum(v)))), 1) + '%', 'maximum corner')
+        + tile('Diagnostics link', t.can_connected ? 'CAN live' : (t.demo_mode ? 'Simulated' : 'CAN offline'), 'vehicle bus',
+            t.can_connected || t.demo_mode ? 'ok' : 'warn')
+        + '</div>'
+        + '<h3 class="mx-page-subhead">Telltales</h3>'
+        + '<div class="mx-telltale-grid">' + tiles + '</div>'
+        + '<h3 class="mx-page-subhead">Trouble codes</h3>'
+        + '<p class="mx-dtc">' + codeText + '</p>';
+}
+
+function renderSystem(t) {
+    const led = t.led || {};
+    const range = asNum(t.transmission_range, -1);
+    return '<div class="mx-stat-grid">'
+        + tile('CAN bus', t.can_connected ? 'Live' : 'Offline', t.demo_mode ? 'demo simulation' : 'MCP2515 link',
+            t.can_connected || t.demo_mode ? 'ok' : 'bad')
+        + tile('TPMS receiver', t.tpms_connected ? 'Connected' : 'No feed', 'ESP32 serial link', t.tpms_connected ? 'ok' : '')
+        + tile('LED strip', led.connected ? 'Connected' : 'No link', 'Arduino Nano', led.connected ? 'ok' : '')
+        + tile('Data source', t.demo_mode ? 'Demo' : 'Live CAN', t.demo_mode ? 'simulated readings' : 'vehicle bus')
+        + tile('Display state', t.sleeping ? 'Sleeping' : 'Awake', SCREENS[currentScreen] || '')
+        + tile('Current screen', String(currentScreen), SCREENS[currentScreen] || '')
+        + tile('Speed raw', String(t.speed_raw === undefined ? '--' : t.speed_raw), '0x201 speed field')
+        + tile('Transmission range', range >= 0 ? String(range) : '--', 'decoded range value')
+        + '</div>';
+}
+
+function renderSettingsPage() {
+    const s = currentSettings;
+    const seq = LED_NAMES[Number(s.led_sequence)] || s.led_sequence || '--';
+    const clutch = CLUTCH_NAMES[Number(s.clutch_display_mode)] || s.clutch_display_mode || '--';
+    const units = s.use_mph === false || s.use_mph === 0 ? 'km/h' : 'mph';
+    return '<div class="mx-stat-grid">'
+        + tile('Units', units, 'speed display')
+        + tile('Brightness', s.brightness === undefined ? '--' : String(s.brightness), 'panel backlight')
+        + tile('Volume', s.volume === undefined ? '--' : String(s.volume), 'alert sounds')
+        + tile('Shift light', s.shift_rpm === undefined ? '--' : fmt(s.shift_rpm, 0), 'rpm')
+        + tile('Redline', s.redline_rpm === undefined ? '--' : fmt(s.redline_rpm, 0), 'rpm')
+        + tile('Tire low', s.tire_low_psi === undefined ? '--' : fmt(s.tire_low_psi, 1), 'psi')
+        + tile('Tire high', s.tire_high_psi === undefined ? '--' : fmt(s.tire_high_psi, 1), 'psi')
+        + tile('Coolant warning', s.coolant_warn_f === undefined ? '--' : fmt(s.coolant_warn_f, 0), '\u00b0F')
+        + tile('LED sequence', seq, 'shift strip')
+        + tile('Clutch display', clutch, 'gear readout')
+        + tile('Theme', (s.theme_scheme || 'aurora') + ' \u00b7 ' + (s.theme_dark ? 'dark' : 'light'), 'shared with display')
+        + '</div>'
+        + pageNote('Changes are applied immediately using the controls below.');
+}
+
+const SCREEN_RENDERERS = [
+    renderOverview, renderRpm, renderTpms, renderEngine,
+    renderGForce, renderDiagnostics, renderSystem, renderSettingsPage
+];
+
+function renderScreen() {
+    const host = document.getElementById('screen-content');
+    if (!host) return;
+    const t = latestTelemetry;
+    if (!t) {
+        host.innerHTML = '<p class="mx-hint">Waiting for telemetry&hellip;</p>';
+        return;
+    }
+    const renderer = SCREEN_RENDERERS[currentScreen] || renderOverview;
+    host.innerHTML = renderer(t);
+}
+
 /* ---------------------------------------------------------------- helpers */
 
 let toastTimer = null;
@@ -508,6 +859,9 @@ document.addEventListener('DOMContentLoaded', () => {
     initSocket();
     initSettings();
     initRoof();
+    loadStatus();
+    loadTelemetry();
+    setInterval(loadTelemetry, 1000);
 
     document.getElementById('btn-prev').addEventListener('click', () => stepScreen(-1));
     document.getElementById('btn-next').addEventListener('click', () => stepScreen(1));

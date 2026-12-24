@@ -58,6 +58,8 @@ back as `ok: false` with `error`, the id preserved, and the link left open.
 | `roof.speed` / `roof.auto` / `roof.mode` | `value` | Set one roof setting. |
 | `roof.connect` | | Claim the module and prove it answers. |
 | `roof.disconnect` | | Hand the module back to the car and stop touching it. |
+| `mpg.reset` | | Clear stored lifetime MPG and range totals. |
+| `led.command` | `value` (or `command`) | Forward an allowed LED bench command (SELFTEST, IDENTIFY, DEMO:<rpm>, DEMO:OFF). |
 
 ### The roof controller's serial port
 
@@ -313,6 +315,28 @@ so a later change does not reintroduce it by accident.
 | A transport that had died still looked started | `start()` recorded a thread handle, and both servers' `start()` return early when one is set, so a dead loop made every later `start()` a no-op | Both servers expose `is_alive()` (thread alive **and** not stopped); the supervisor treats a dead transport as down, calls `stop()` — which clears the handle — and only then reopens |
 | Recovery from a lost link meant restarting everything | `mx5-bt-agent`'s only lever was `systemctl restart mx5-display`, which drops CAN, the panel and every session, to fix a radio problem | The supervisor repairs the link in-process; the agent's restart is now a last resort after 180 s, not the first response |
 | `mx5-display.service` had no ordering against `bluetooth.service` | The service could be told to start before the stack it depends on existed, making the race above the *normal* case at boot, not an unlucky one | `After=bluetooth.service` + `Wants=bluetooth.service` — wanted, not required, so a Pi with a dead radio still boots and still shows the display |
+
+### Audit pass 2026-12-24
+
+A second full failure-mode audit found and fixed these additional paths (the concise
+FMEA table lives in `AGENTS.md`):
+
+| Fault | Root cause | Fix |
+| --- | --- | --- |
+| MPG reset and LED Self-test/Identify failed over Bluetooth only | Android `BtTransport.buildRequest()` never mapped `/api/mpg/reset` or `/api/led/command`; it threw `No Bluetooth op` | Both ops mapped on Android; Pi `led.command` accepts `value` or HTTP-style `command` |
+| SPP reconnect after the peer dropped leaked the old RFCOMM socket and could splice late bytes into the new session | `open()` replaced fields without closing the dead socket; old reader kept calling `feed()` | `open()` calls `closePipe()` first, socket fields are volatile, each reader owns its socket generation, EOF/disconnect wakes waiters with a close sentinel |
+| Dropped SPP/BLE links still paid the full 3 s reply deadline | `receiveLine()` waited on an empty queue after `clearReceived()` | `notifyClosed()` queues a sentinel; `receiveLine()` fails immediately with `Bluetooth link closed` |
+| `System` kept showing a stale `Last error` after recovery; config rebuilds left counters/backoff stale | Sticky success path never cleared `lastError`; `setBluetooth`/`configure` did not reset total-failure state | Sticky success/refusal clear `lastError`/`retryAfter`; `setBluetooth` resets `failStreak`, `lastSuccessAt`; `configure` clears backoff |
+| Reconfiguring Bluetooth during a poll could race `ArrayList` iteration or freeze the UI thread; two quick reconnects could apply out of order | `chain` was a mutable `ArrayList`; `applyConnection`/permission result called `setBluetooth` on the UI thread where `close()` waits on the I/O lock | `chain` is an immutable volatile snapshot; Connect/permission rebuilds are serialised on one `pi-bt-control` executor that reads the latest saved prefs |
+| BLE registration timeout left an orphan thread that could advertise after abort and ignored `stop()` during its 5 s retry sleep | `BleServer.start()` raised without stopping its thread; `_main()` retry loop did not check `_stop` | `start()` stops on timeout/error/stop; `_main()` checks `_stop` before every attempt and sleeps in 0.1 s slices |
+| Pi BtLink retried immediately after a slow BLE start failed; half-started transports leaked | Backoff timestamp was taken before the blocking `start()`; exception path dropped the transport without `stop()` | Backoff measured from failure completion; `_start_spp`/`_start_ble` stop partial objects; `_ensure` serialised with an RLock |
+| SPP accept thread could raise `AttributeError` when `stop()` cleared the listener between the loop check and `accept()` | Loop read the mutable field directly | Loop holds a local listener reference and exits cleanly when it is `None` |
+| Agent advertisement watchdog never tried again after 3 restarts even if the link recovered and later broke again | `_adv["restarts"]` was never reset when `ActiveInstances > 0` | Restart budget resets whenever an advertisement is observed |
+
+Operational constraints that remain outside code (config/permissions) are covered in
+"When it does not work" below and in the AGENTS.md invariant list: per-package
+`BLUETOOTH_CONNECT`, `/etc/bluetooth/main.conf` timing keys, PulseAudio headset profile,
+RFCOMM channel 3 SAP collision, `bless`/`bleak` pin, and `DiscoverableTimeout = 0`.
 
 ### How supervision behaves
 

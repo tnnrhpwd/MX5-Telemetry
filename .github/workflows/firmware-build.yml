@@ -56,6 +56,46 @@ jobs:
         working-directory: ./display
         run: pio run -e esp32s3_display
 
+  python-tests:
+    name: Pi Python unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Compile sources
+        run: python -m compileall -q pi scripts tools/simulators
+
+      - name: Run unit tests
+        run: |
+          set -e
+          for f in \
+            pi/test_bt_agent.py \
+            pi/ui/src/test_bt_ble_server.py \
+            pi/ui/src/test_bt_link.py \
+            pi/ui/src/test_can_speed.py \
+            pi/ui/src/test_instant_mpg.py \
+            pi/ui/src/test_link_protocol.py \
+            pi/ui/src/test_mpg_calculator.py \
+            pi/ui/src/test_roof_controller.py \
+            pi/ui/src/test_swc_handler.py \
+            pi/ui/src/test_system_screen.py \
+            pi/ui/src/test_web_server_behavior.py \
+            tools/simulators/led_simulator/test_led_engine.py \
+            tools/simulators/led_simulator/test_parser.py \
+            tools/simulators/led_simulator/test_settings_parity.py; do
+            echo "== $f =="
+            python "$f"
+          done
+
   python-lint-audit:
     name: Python lint + dependency audit
     runs-on: ubuntu-latest
@@ -72,7 +112,7 @@ jobs:
         run: pip install ruff pip-audit
 
       - name: Ruff (fatal issues only)
-        run: ruff check --select E9,F63,F7,F82 pi/ tools/
+        run: ruff check --select E9,F63,F7,F82 pi/ tools/ scripts/
 
       - name: Dependency audit
         run: pip-audit -r requirements.txt

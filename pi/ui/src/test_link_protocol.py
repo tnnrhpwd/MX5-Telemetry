@@ -245,7 +245,7 @@ class FakeDisplayApp:
         return True
 
 
-TOKEN = 'test-token-abc123'
+TOKEN = 'example-token-abc123'
 
 
 def build():
@@ -279,7 +279,7 @@ def test_hello_with_the_right_token_authenticates():
 
 def test_hello_with_a_bad_token_is_refused():
     _, _, _, session = build()
-    reply = hello(session, token='wrong')
+    reply = hello(session, token='example-wrong')
     assert reply['ok'] is False
     assert 'token' in reply['error'].lower()
 
@@ -300,7 +300,7 @@ def test_the_id_is_echoed_so_a_client_can_match_replies():
 def test_enough_bad_tokens_closes_the_link():
     _, _, _, session = build()
     for i in range(MAX_AUTH_FAILURES):
-        assert hello(session, token='nope')['ok'] is False
+        assert hello(session, token='example-nope')['ok'] is False
     assert session.closed is True
     assert 'authentication' in session.close_reason.lower()
 
@@ -461,6 +461,15 @@ def test_led_command_forwards_a_bench_command():
     reply = ask(session, id=41, op='led.command', value='selftest')
     assert reply['data']['success'] is True
     assert app.led_commands == ['SELFTEST']
+
+
+def test_led_command_accepts_the_http_field_name():
+    """The HTTP API calls the field `command`; the protocol accepted only `value`."""
+    app, _, _, session = build()
+    hello(session)
+    reply = ask(session, id=43, op='led.command', command='IDENTIFY')
+    assert reply['data']['success'] is True, reply
+    assert app.led_commands == ['IDENTIFY']
 
 
 def test_led_command_hands_the_strip_back_to_can():
@@ -981,7 +990,7 @@ def test_spp_server_rejects_a_bad_token_and_drops_the_peer():
         conn, f = _connect(port)
         try:
             for i in range(MAX_AUTH_FAILURES):
-                reply = _rpc(f, id=i, op='hello', token='wrong')
+                reply = _rpc(f, id=i, op='hello', token='example-wrong')
                 assert reply['ok'] is False
             # The server closes the link; the next read returns EOF rather than a reply.
             assert f.readline() == b''

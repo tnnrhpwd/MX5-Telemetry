@@ -237,4 +237,64 @@ public final class Palette {
     public int pageGlow() {
         return mix(page, accent, dark ? 0.10f : 0.07f);
     }
+
+    // ------------------------------------------------------------ editorial glass
+    // The Android face of the portfolio app's vibrant editorial language: an animated
+    // multi-hue ground, translucent glass panes and tiles, and a two-hue accent gradient.
+    // Everything is derived from the scheme seeds so a theme change recolours the ground,
+    // panes and controls together.
+
+    /** Top of the ambient ground: the page colour pulled toward the scheme accent. */
+    public int groundTop() {
+        return mix(page, accent, dark ? 0.26f : 0.10f);
+    }
+
+    /** Bottom of the ambient ground: the page colour pulled toward the scheme primary. */
+    public int groundBottom() {
+        return mix(page, primary, dark ? 0.30f : 0.12f);
+    }
+
+    /** Glass pane fill (top / bottom of its vertical sheen). */
+    public int glassTop() {
+        return alpha(mix(panel, accent, dark ? 0.10f : 0.04f), dark ? 0.80f : 0.88f);
+    }
+
+    public int glassLow() {
+        return alpha(panel, dark ? 0.68f : 0.80f);
+    }
+
+    /** Hairline round a glass pane: a tinted edge, never a hard border. */
+    public int glassEdge() {
+        return alpha(mix(panelStroke, accent, dark ? 0.22f : 0.10f), dark ? 0.95f : 0.90f);
+    }
+
+    /** Glass tile fill (top / bottom of its vertical sheen). */
+    public int tileTop() {
+        return alpha(mix(tile, accent, dark ? 0.15f : 0.05f), dark ? 0.86f : 0.92f);
+    }
+
+    public int tileLow() {
+        return alpha(tile, dark ? 0.70f : 0.82f);
+    }
+
+    public int tileEdge() {
+        return alpha(panelStroke, dark ? 0.80f : 0.90f);
+    }
+
+    /** One hue step for the animated background: accent, primary and their midpoint. */
+    public int ambientHue(int index) {
+        if (index == 1) return primary;
+        if (index == 2) return mix(accent, primary, 0.50f);
+        return accent;
+    }
+
+    /** Ink for text or glyphs sitting on the accent -> primary gradient. */
+    public int onAccent() {
+        return dark ? 0xFF0B1220 : 0xFFFFFFFF;
+    }
+
+    /** A soft scrim behind the phone drawer. */
+    public int drawerScrim() {
+        return alpha(mix(page, 0xFF000000, dark ? 0.55f : 0.35f), 0.72f);
+    }
 }

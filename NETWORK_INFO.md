@@ -51,9 +51,14 @@ Configuration file: `/etc/wpa_supplicant/wpa_supplicant.conf`
 
 ## Deployment
 
-`scripts/push-hardware.ps1` automatically tries all network addresses:
-1. mx5pi.local (mDNS)
-2. 192.168.1.23 (home WiFi static)
-3. 10.62.26.67 (typical hotspot IP)
+`scripts/push-hardware.ps1` automatically tries network addresses in this order:
+1. `$env:PI_HOST` if set (or `-PiHost <host|user@host>`)
+2. `192.168.1.23` (home WiFi static)
+3. `mx5pi.local` (mDNS)
+4. `10.62.26.67` (typical hotspot IP)
 
-No manual configuration needed!
+No manual configuration is needed on the home WiFi; pass `-PiHost 10.62.26.67` when on
+the phone hotspot if discovery cannot reach it.
+
+The Pi web remote listens on port 5000 (`http://<pi-ip>:5000`). Phone access requires
+`MX5_WEB_TOKEN` in `pi/.web-env`; without a token the server binds to localhost only.

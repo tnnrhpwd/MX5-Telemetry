@@ -53,8 +53,11 @@ inference to be corroborated, and not something to go and capture before believi
 
 - **Do not** ask for a reverse capture to “prove the field goes negative”. It does not, and that
   is expected. The sign is produced by our subtraction, exactly as above.
-- **Do not** let a secondary signal override it. The neutral/clutch bits on `0x231` are, at best,
-  partially documented (see below) and must never veto a negative speed.
+- **Reverse is negative speed while in gear.** The sign is the offset result: below the
+  zero point is negative. If a raw signed negative appears, it is negative before the
+  offset too. Do not discard the sign because the magnitude looks impossible (a blanked
+  field decodes to −100 km/h): clamp the magnitude and keep it negative. Negative speed
+  with the neutral bit / `gear == 0` is neutral, not reverse.
 - **Do not** infer reverse from the speed/RPM ratio. Reverse gearing is close enough to 1st that
   the ratio match answers “1”, which is precisely the symptom this project spent a year chasing.
 - **Do not** re-implement the decision per screen. One function per platform:
@@ -76,9 +79,10 @@ inference to be corroborated, and not something to go and capture before believi
 Repo: `parse_rpm()`, `parse_speed()`, `parse_throttle_engine()` — **all three match S1.**
 `parse_speed_raw()` keeps the literal field so `/api/telemetry` can show it.
 
-`parse_speed()` also rejects impossible magnitudes (below −50 km/h, above 250 km/h) so a blanked
-field reads as “no reading” rather than −100 km/h. That guard is a sanity check on *corruption*,
-not a reason to disbelieve a −5.
+`parse_speed()` keeps any reading below the zero point negative: a magnitude outside the
+plausible reverse range is clamped to −1 rather than discarded, because the sign is the only
+reverse signal this car has. Impossible *forward* magnitudes (above 250 km/h) still read as
+“no reading”.
 
 ---
 
@@ -126,9 +130,10 @@ Signedness is **not settled** between the sources: S1 reads them with `bytestoin
 declares a minimum of `0` (i.e. magnitude only). Do not treat these as a reverse signal until a
 drive shows them going below the zero point.
 
-Repo: `parse_wheel_speeds()` **omits the −100 offset entirely** — it returns `100 km/h` for a
-stationary car. It is currently **unused** (nothing calls it, and `0x4B0` is not dispatched in
-`_process_hs_message`). Fix the offset before wiring it to anything.
+Repo: `parse_wheel_speeds()` now removes the −100 km/h offset like `parse_speed()` does, so a
+stationary wheel reads 0 km/h instead of 100. It is still **unused** (nothing calls it, and
+`0x4B0` is not dispatched in `_process_hs_message`); the signedness remains to be observed on a
+drive before it is wired to anything.
 
 ---
 
@@ -143,8 +148,10 @@ stationary car. It is currently **unused** (nothing calls it, and `0x4B0` is not
 | 4 | Intake air, `raw − 40` °C |
 | 5-7 | Constant |
 
-S1 also notes coolant is available in `0x420` byte 0. Repo uses `0x420` for coolant and ambient —
-**the ambient byte is repo-local and unverified**.
+S1 also notes coolant is available in `0x420` byte 0. Repo uses `0x420` byte 0 for
+coolant and `0x240` byte 4 for intake air (above). Ambient/outside temperature is
+requested through standard OBD-II Mode 01 **PID 0x46** (`(A - 40) °C`), not taken from
+an undocumented byte of `0x420`.
 
 ---
 
@@ -155,9 +162,11 @@ S1 also notes coolant is available in `0x420` byte 0. Repo uses `0x420` for cool
 | `0x081` | Steering angle, signed, bytes 2-3, positive = right |
 | `0x085` | Brake pressure (bytes 0-1), brake switch (byte 2, bit 0) |
 
-Repo uses **`0x4B8`** for steering angle and **`0x212`** for the brake switch. **Neither ID
-appears in S1**, so both are repo-local/unsourced. If a steering or brake reading ever looks
-wrong, the documented fallback is `0x081` / `0x085` (DSC cars only).
+Repo uses the documented DSC IDs: **`0x081`** bytes 2-3 signed for steering angle and
+**`0x085`** bytes 0-1 for brake travel — `clamp(0.2 * (raw - 102), 0, 100) %`, with the
+brake switch on byte 2 bit 0. `0x212` is a 10 Hz body-status frame (also present in
+RaceChrono's NC histogram and `miata-gate`'s NC headers); it is kept only as a brake
+fallback and for the oil-pressure switch, and never overwrites fresh `0x085` pressure.
 
 ---
 
@@ -166,8 +175,8 @@ wrong, the documented fallback is `0x081` / `0x085` (DSC cars only).
 `0x200` byte 7 and `0x215` byte 6 both carry throttle valve position, `raw * 100 / 255`.
 
 Repo: the primary path uses `0x201` byte 6 (correct, and preferred — it is the pedal, not the
-valve). The **legacy fallback** `parse_throttle()` reads `0x200` **byte 4**, which does not match
-S1's byte 7. It is only used when the engine frame is short, but it is wrong.
+valve). The **legacy fallback** `parse_throttle()` now reads `0x200` **byte 7**, matching S1. It
+is only used when the engine frame is short.
 
 ---
 
@@ -206,7 +215,7 @@ The LED strip therefore has engine data at 100 Hz, not the 50 Hz a bench model o
 |---|---|
 | Treating the speed field as signed on the wire | “Reverse” arrived as +555 km/h, then as a confident gear 1 |
 | Inferring reverse from the speed/RPM ratio | Reverse gearing is near 1st, so the answer was always 1 |
-| Letting the `0x231` neutral bit veto a negative speed | Discarded the one signal that is actually proof |
+| Discarding large negative magnitudes as impossible | Threw away the reverse sign on a clamped/blanked field; clamp the magnitude, keep it negative |
 | Clamping speed to ≥ 0 “because negative is invalid” | Destroyed the direction at the wire, in three separate places |
 | Hand-typing a km/h-per-1000-rpm table | Used a 25.5" wheel instead of 24.3"; every predicted RPM read 4.7 % low |
 | Adding a calibration factor to one of three surfaces | Guarantees the ladder and the reported gear disagree |

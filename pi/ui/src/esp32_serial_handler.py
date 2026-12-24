@@ -56,8 +56,10 @@ except ImportError:
     SERIAL_AVAILABLE = False
     print("Warning: pyserial not installed. ESP32 serial disabled.")
 
-# TPMS data persistence file
-TPMS_CACHE_FILE = "/home/pi/MX5-Telemetry/data/tpms_cache.json"
+# TPMS data persistence file. Repo-relative so tests and non-/home/pi checkouts work;
+# on the Pi this resolves to /home/pi/MX5-Telemetry/data/tpms_cache.json.
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+TPMS_CACHE_FILE = os.path.join(_REPO_ROOT, 'data', 'tpms_cache.json')
 
 
 def telemetry_mpg_fields(t):
@@ -266,8 +268,7 @@ class ESP32SerialHandler:
         try:
             # Ensure directory exists
             cache_dir = os.path.dirname(TPMS_CACHE_FILE)
-            if not os.path.exists(cache_dir):
-                os.makedirs(cache_dir)
+            os.makedirs(cache_dir, exist_ok=True)
             
             # Generate HH:MM:SS timestamp from current time
             now = time.localtime()

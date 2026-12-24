@@ -344,6 +344,32 @@ def test_a_missing_bluetoothctl_does_not_kill_the_watchdogs():
     assert agent.hold_name(bus) is True, 'the tick would have died here'
 
 
+# -- the advertisement watchdog ----------------------------------------------
+
+def _advertising_bus(agent, active):
+    agent.dbus.Interface = lambda *_a, **_k: types.SimpleNamespace(
+        Get=lambda *_args: active)
+    return types.SimpleNamespace(get_object=lambda *_a, **_k: object())
+
+
+def test_an_active_advertisement_resets_the_restart_budget():
+    agent = _agent()
+    agent._adv.update(restarts=agent.ADV_MAX_RESTARTS, stale=agent.ADV_STALE_TICKS - 1)
+    assert agent.watch_advertising(_advertising_bus(agent, 1), {'MX5_BT': 'both'}) is True
+    assert agent._adv['restarts'] == 0
+    assert agent._adv['stale'] == 0
+
+
+def test_an_exhausted_restart_budget_stops_restarting_the_display():
+    agent = _agent()
+    agent._adv.update(restarts=agent.ADV_MAX_RESTARTS, stale=agent.ADV_STALE_TICKS - 1)
+    restarts = []
+    agent.subprocess.Popen = lambda *a, **k: restarts.append(a)
+    assert agent.watch_advertising(_advertising_bus(agent, 0), {'MX5_BT': 'both'}) is True
+    assert restarts == []
+    assert agent._adv['restarts'] == agent.ADV_MAX_RESTARTS + 1
+
+
 # -- runner -------------------------------------------------------------------
 
 def main():

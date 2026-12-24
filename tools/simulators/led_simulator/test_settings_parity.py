@@ -150,6 +150,7 @@ APP_FRACTIONS = tuple(float(v) for v in
                       grab(r"STOP_FRACTIONS = \{([^}]*)\}", LED,
                            "STOP_FRACTIONS").group(1).replace("f", "").split(","))
 APP_FULL_RPM = int(grab(r"DEFAULT_FULL_RPM = (\d+)", LED, "DEFAULT_FULL_RPM").group(1))
+APP_START_RPM = int(grab(r"DEFAULT_START_RPM = (\d+)", LED, "DEFAULT_START_RPM").group(1))
 APP_SEQ_VALUES = tuple(int(v) for v in
                        grab(r"SEQ_VALUES = \{([^}]*)\}", LED, "SEQ_VALUES").group(1).split(","))
 APP_MODE_VALUES = tuple(int(v) for v in
@@ -176,6 +177,7 @@ def java_slider(label):
 
 
 APP_BRIGHTNESS = java_slider("Brightness")
+APP_START = java_slider("Start RPM")
 APP_FULL_AT = java_slider("Full at")
 APP_SHIFT = java_slider("Start at")
 APP_HZ = java_slider("Flash rate")
@@ -194,7 +196,7 @@ def sim_slider(label):
     """
     text = read(SIMULATOR)
     match = re.search(r'Slider\([^,]+,\s*"%s",\s*(\d+),\s*(\d+),\s*'
-                      r'(\d+|self\.engine\.cfg\.[a-z_]+)' % re.escape(label), text)
+                      r'(\d+|self\.engine\.cfg\.[a-z_]+(?:\[[^\]]+\])*)' % re.escape(label), text)
     if not match:
         raise SystemExit("could not find the %r slider in led_simulator_v3.py" % label)
     low, high, initial = match.groups()
@@ -204,6 +206,7 @@ def sim_slider(label):
 
 
 SIM_BRIGHTNESS = sim_slider("Brightness")
+SIM_START = sim_slider("Start RPM")
 SIM_FULL_AT = sim_slider("Full at")
 SIM_SHIFT = sim_slider("Start at")
 SIM_HZ = sim_slider("Flash rate")
@@ -256,6 +259,9 @@ check("sim brightness range", (SIM_BRIGHTNESS[0], SIM_BRIGHTNESS[1]), (0, 255),
 # A slider that seeds itself from LedConfig cannot drift from the firmware; one that seeds
 # itself from a literal can, so either the literal is checked or the field name is.
 check("sim full-at default source", SIM_FULL_AT[3], "full_rpm", "LedConfig().full_rpm")
+check("sim start-rpm default source", SIM_START[3], "ramp[0][0]", "LedConfig().ramp[0][0]")
+check("sim start-rpm range", (SIM_START[0], SIM_START[1]), (0, FW_FULL_MAX - 100),
+      "main.cpp CFG:start clamp and the 100 rpm gap below full")
 check("sim shift default source", SIM_SHIFT[3], "shift_rpm", "LedConfig().shift_rpm")
 check("sim hz default source", SIM_HZ[3], "shift_hz", "LedConfig().shift_hz")
 check("sim brightness default", SIM_BRIGHTNESS[2], FW_BRIGHTNESS,
@@ -288,6 +294,10 @@ check("app theme-ramp rpms", APP_THEME_RPMS, tuple(rpm for rpm, _ in engine.DEFA
       "main.cpp rampStops[] rpms")
 check("app full-at range", (APP_FULL_AT[0], APP_FULL_AT[1]), (FW_FULL_MIN, FW_FULL_MAX),
       "main.cpp CFG:full clamp")
+check("app start-rpm default", APP_START[3] if APP_START[3] is not None else APP_START_RPM,
+      FW_RAMP[0][0], "main.cpp rampStops[0].rpm")
+check("app start-rpm range", (APP_START[0], APP_START[1]), (0, FW_FULL_MAX - 100),
+      "main.cpp CFG:start clamp and the 100 rpm gap below full")
 check("app shift range", (APP_SHIFT[0], APP_SHIFT[1]), (FW_SHIFT_MIN, FW_SHIFT_MAX),
       "main.cpp CFG:shift clamp")
 check("app hz range", (APP_HZ[0], APP_HZ[1]), (FW_HZ_MIN, FW_HZ_MAX),

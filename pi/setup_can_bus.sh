@@ -2,43 +2,48 @@
 # =============================================================================
 # MX5 Telemetry - Raspberry Pi CAN Bus Setup Script
 # =============================================================================
-# This script configures the Raspberry Pi 4B for dual MCP2515 CAN bus modules
-# and enables UART for Arduino serial communication.
+# Configures the Pi 4B device-tree overlays for the dual MCP2515 modules and
+# installs the canonical CAN setup script + systemd unit from this repository.
 #
-# Run with: sudo bash setup_can_bus.sh
+# Hardware mapping (actual system):
+#   HS-CAN 500 kbps -> can1 (spi0.0, CE0, INT GPIO25) - transmit enabled for OBD-II requests
+#   MS-CAN 125 kbps -> can0 (spi0.1, CE1, INT GPIO24) - listen-only
+#
+# Run with: sudo bash pi/setup_can_bus.sh
 # =============================================================================
 
-set -e  # Exit on error
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 echo "=============================================="
 echo "MX5 Telemetry - Pi CAN Bus Setup"
 echo "=============================================="
 
-# Check if running as root
 if [ "$EUID" -ne 0 ]; then
-    echo "ERROR: Please run as root (sudo bash setup_can_bus.sh)"
+    echo "ERROR: Please run as root (sudo bash pi/setup_can_bus.sh)"
     exit 1
 fi
 
-# Backup existing config
+# Pi OS Bookworm puts config under /boot/firmware; older images use /boot.
 BOOT_CONFIG="/boot/config.txt"
-BACKUP_FILE="/boot/config.txt.backup.$(date +%Y%m%d_%H%M%S)"
+if [ -f "/boot/firmware/config.txt" ]; then
+    BOOT_CONFIG="/boot/firmware/config.txt"
+fi
+BACKUP_FILE="${BOOT_CONFIG}.backup.$(date +%Y%m%d_%H%M%S)"
 
 echo ""
 echo "[1/5] Backing up $BOOT_CONFIG to $BACKUP_FILE..."
 cp "$BOOT_CONFIG" "$BACKUP_FILE"
-echo "      ✓ Backup created"
+echo "      OK Backup created"
 
-# Check if our config already exists
 if grep -q "MX5-Telemetry CAN Bus Configuration" "$BOOT_CONFIG"; then
     echo ""
-    echo "[!] MX5 CAN configuration already exists in $BOOT_CONFIG"
-    echo "    Skipping config.txt modification."
+    echo "[!] MX5 CAN configuration already exists in $BOOT_CONFIG; skipping overlay edit."
 else
     echo ""
     echo "[2/5] Adding CAN bus configuration to $BOOT_CONFIG..."
-    
-    # Append our configuration
     cat >> "$BOOT_CONFIG" << 'EOF'
 
 # =============================================================================
@@ -49,126 +54,60 @@ else
 # Enable SPI for CAN bus
 dtparam=spi=on
 
-# MCP2515 CAN Module #1 (HS-CAN on CE0, INT on GPIO 25)
-# Wiring: CS=GPIO8, INT=GPIO25, SI=GPIO10, SO=GPIO9, SCK=GPIO11
+# MCP2515 CAN Module #1 (CE0, INT on GPIO 25)
 dtoverlay=mcp2515-can0,oscillator=8000000,interrupt=25
 
-# MCP2515 CAN Module #2 (MS-CAN on CE1, INT on GPIO 24)
-# Wiring: CS=GPIO7, INT=GPIO24, SI=GPIO10, SO=GPIO9, SCK=GPIO11
+# MCP2515 CAN Module #2 (CE1, INT on GPIO 24)
 dtoverlay=mcp2515-can1,oscillator=8000000,interrupt=24
 
-# Enable GPIO UART for Arduino serial communication
-# Pi TX (GPIO14) -> Arduino RX (D3)
-# Pi RX (GPIO15) -> Arduino TX (D4)
+# Enable GPIO UART for Arduino serial communication (optional bench path)
 enable_uart=1
 
-# Disable Bluetooth to free up UART (optional but recommended)
+# Disable Bluetooth to free up UART (optional; NOT enabled - Bluetooth link uses it)
 # dtoverlay=disable-bt
 EOF
-    
-    echo "      ✓ Configuration added to $BOOT_CONFIG"
+    echo "      OK Configuration added to $BOOT_CONFIG"
 fi
 
-# Create CAN interface startup script
+if [ ! -f "$SCRIPT_DIR/mx5-can-setup.sh" ] || [ ! -f "$SCRIPT_DIR/mx5-can.service" ]; then
+    echo "ERROR: canonical pi/mx5-can-setup.sh or pi/mx5-can.service is missing from $SCRIPT_DIR"
+    exit 1
+fi
+
 echo ""
-echo "[3/5] Creating CAN interface startup script..."
+echo "[3/5] Installing canonical CAN setup script and systemd unit..."
+install -m 755 "$SCRIPT_DIR/mx5-can-setup.sh" /usr/local/bin/mx5-can-setup.sh
+install -m 644 "$SCRIPT_DIR/mx5-can.service" /etc/systemd/system/mx5-can.service
+echo "      OK Installed /usr/local/bin/mx5-can-setup.sh"
+echo "      OK Installed /etc/systemd/system/mx5-can.service"
 
-CAN_SCRIPT="/usr/local/bin/mx5-can-setup.sh"
-cat > "$CAN_SCRIPT" << 'EOF'
-#!/bin/bash
-# MX5 Telemetry - Bring up CAN interfaces
-# Called by systemd service on boot
-
-# Wait for interfaces to be ready
-sleep 2
-
-# Bring up HS-CAN (500kbps) - Engine data, RPM, Speed
-# LISTEN-ONLY mode for production (no transmission to car CAN bus)
-# restart-ms 100: Auto-recover from bus-off errors
-if ip link show can0 > /dev/null 2>&1; then
-    ip link set can0 up type can bitrate 500000 restart-ms 100 listen-only on
-    echo "can0 (HS-CAN) up at 500kbps (listen-only, auto-restart)"
-else
-    echo "can0 not found - check MCP2515 wiring"
-fi
-
-# Bring up MS-CAN (125kbps) - Steering wheel buttons, body data
-# LISTEN-ONLY mode for production (no transmission to car CAN bus)
-# restart-ms 100: Auto-recover from bus-off errors
-if ip link show can1 > /dev/null 2>&1; then
-    ip link set can1 up type can bitrate 125000 restart-ms 100 listen-only on
-    echo "can1 (MS-CAN) up at 125kbps (listen-only, auto-restart)"
-else
-    echo "can1 not found - check MCP2515 wiring"
-fi
-EOF
-
-chmod +x "$CAN_SCRIPT"
-echo "      ✓ Created $CAN_SCRIPT"
-
-# Create systemd service for CAN startup
 echo ""
-echo "[4/5] Creating systemd service for CAN startup..."
-
-SERVICE_FILE="/etc/systemd/system/mx5-can.service"
-cat > "$SERVICE_FILE" << 'EOF'
-[Unit]
-Description=MX5 Telemetry CAN Bus Setup
-After=network.target
-Before=mx5-display.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/mx5-can-setup.sh
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-# Enable the service
+echo "[4/5] Enabling mx5-can.service..."
 systemctl daemon-reload
 systemctl enable mx5-can.service
-echo "      ✓ Created and enabled mx5-can.service"
+echo "      OK Enabled mx5-can.service"
 
-# Install can-utils if not present
 echo ""
 echo "[5/5] Checking for can-utils..."
-if ! command -v candump &> /dev/null; then
+if ! command -v candump >/dev/null 2>&1; then
     echo "      Installing can-utils..."
     apt-get update -qq
     apt-get install -y can-utils
-    echo "      ✓ can-utils installed"
+    echo "      OK can-utils installed"
 else
-    echo "      ✓ can-utils already installed"
+    echo "      OK can-utils already installed"
 fi
 
-# Summary
 echo ""
 echo "=============================================="
 echo "Setup Complete!"
 echo "=============================================="
+echo "  HS-CAN: can1 @ 500 kbps, transmit enabled (needed for OBD-II MAF/ambient requests)"
+echo "  MS-CAN: can0 @ 125 kbps, listen-only"
+echo "  systemd: mx5-can.service runs /usr/local/bin/mx5-can-setup.sh on boot"
 echo ""
-echo "Configuration added to $BOOT_CONFIG:"
-echo "  - SPI enabled (dtparam=spi=on)"
-echo "  - MCP2515 #1: can0 (HS-CAN, GPIO8/CE0, INT=GPIO25)"
-echo "  - MCP2515 #2: can1 (MS-CAN, GPIO7/CE1, INT=GPIO24)"
-echo "  - UART enabled for Arduino serial"
-echo ""
-echo "Systemd service: mx5-can.service"
-echo "  - Automatically brings up CAN interfaces on boot"
-echo ""
-echo "NEXT STEPS:"
+echo "Next steps:"
 echo "  1. Reboot the Pi: sudo reboot"
-echo "  2. After reboot, verify CAN interfaces:"
-echo "     ip link show can0"
-echo "     ip link show can1"
-echo "  3. Test with car (ignition on):"
-echo "     candump can0  # Should see HS-CAN traffic"
-echo "     candump can1  # Should see MS-CAN traffic"
-echo ""
-echo "NOTE: Interfaces configured in LISTEN-ONLY mode (no TX to car)"
-echo ""
-echo "To manually bring up CAN interfaces:"
-echo "  sudo /usr/local/bin/mx5-can-setup.sh"
-echo ""
+echo "  2. Verify: ip -details link show can1; ip -details link show can0"
+echo "  3. With ignition on: candump can1 | head; candump can0 | head"
+echo "  4. Deploy updates with scripts/push-hardware.ps1 (installs the same files)"

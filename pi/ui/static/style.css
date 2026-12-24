@@ -779,6 +779,122 @@ button, input, select { font: inherit; color: inherit; }
 .mx-toast.is-ok { color: var(--fg-mint); }
 .mx-toast.is-bad { color: var(--red0); }
 
+/* ----------------------------------------------------------- 11b telemetry pages */
+.mx-page {
+    margin-top: var(--spacing-sm);
+    padding-top: var(--spacing-xs);
+    border-top: 1px solid var(--glass-sunken-strong);
+}
+
+.mx-stat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(calc(var(--nav-size) * 3.4), 1fr));
+    gap: calc(var(--nav-size) * 0.16);
+}
+
+.mx-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: calc(var(--nav-size) * 0.18) calc(var(--nav-size) * 0.22);
+    border-radius: var(--glass-radius-inner);
+    background: var(--glass-row);
+}
+
+.mx-stat-label {
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-color-accent);
+}
+
+.mx-stat-value {
+    font-size: var(--font-size-heading);
+    font-weight: var(--font-weight-bold);
+    line-height: var(--line-height-tight);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.mx-stat-detail {
+    font-size: var(--font-size-xs);
+    color: var(--text-color-accent);
+}
+
+.mx-stat.is-ok .mx-stat-value { color: var(--fg-mint); }
+.mx-stat.is-warn .mx-stat-value { color: var(--fg-orange); }
+.mx-stat.is-bad .mx-stat-value { color: var(--red0); }
+.mx-stat.is-info .mx-stat-value { color: var(--scheme-accent); }
+
+.mx-page-note {
+    margin-top: var(--spacing-xs);
+    font-size: var(--font-size-small);
+    color: var(--text-color-accent);
+}
+.mx-page-note.is-ok { color: var(--fg-mint); }
+.mx-page-note.is-warn { color: var(--fg-orange); }
+.mx-page-note.is-bad { color: var(--red0); }
+
+.mx-page-subhead {
+    margin-top: var(--spacing-sm);
+    margin-bottom: calc(var(--nav-size) * 0.1);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--text-color-accent);
+}
+
+.mx-telltale-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(calc(var(--nav-size) * 2.6), 1fr));
+    gap: calc(var(--nav-size) * 0.12);
+}
+
+.mx-telltale-grid .mx-stat {
+    padding: calc(var(--nav-size) * 0.12) calc(var(--nav-size) * 0.18);
+}
+.mx-telltale-grid .mx-stat-value { font-size: var(--font-size-base); }
+
+.mx-dtc {
+    padding: calc(var(--nav-size) * 0.16) calc(var(--nav-size) * 0.22);
+    border-radius: var(--glass-radius-inner);
+    background: var(--glass-row);
+    font-weight: var(--font-weight-semibold);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.mx-meter {
+    margin-top: var(--spacing-xs);
+    padding: calc(var(--nav-size) * 0.16) calc(var(--nav-size) * 0.22);
+    border-radius: var(--glass-radius-inner);
+    background: var(--glass-row);
+}
+.mx-meter-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--spacing-xs);
+    margin-bottom: calc(var(--nav-size) * 0.1);
+}
+.mx-meter-track {
+    height: calc(var(--nav-size) * 0.16);
+    border-radius: 999px;
+    background: var(--glass-sunken-strong);
+    overflow: hidden;
+}
+.mx-meter-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--scheme-accent), var(--scheme-primary));
+}
+.mx-meter.is-warn .mx-meter-fill { background: var(--fg-orange); }
+.mx-meter.is-bad .mx-meter-fill { background: var(--red0); }
+
 /* -------------------------------------------------------------- 12 footer */
 .mx-foot {
     margin-top: var(--spacing-sm);

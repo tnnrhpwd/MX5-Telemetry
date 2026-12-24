@@ -48,7 +48,7 @@ These libraries are primarily used by the **Arduino Nano** for LED control.
 **Used by**: Arduino Nano (around gauge cluster)
 
 **Features**:
-- 7-state LED system (see [LED_STATE_SYSTEM.md](../docs/features/LED_STATE_SYSTEM.md))
+- 7-state LED system (see [LED_SYSTEM.md](../docs/LED_SYSTEM.md))
 - Color gradient: Green → Yellow → Red based on RPM
 - Shift light activation at configurable RPM threshold
 - Settings received from Pi via serial (brightness, thresholds)
@@ -209,7 +209,7 @@ To add a new custom module:
 
 ## 🔗 Related Documentation
 
-- [Wiring Guide](../docs/hardware/WIRING_GUIDE.md)
-- [LED State System](../docs/features/LED_STATE_SYSTEM.md)
-- [LED Timing & Performance](../docs/features/LED_TIMING_AND_PERFORMANCE.md)
-- [PI Display Integration](../docs/PI_DISPLAY_INTEGRATION.md)
+- [Wiring Guide](../docs/hardware/HARDWARE.md)
+- [LED System](../docs/LED_SYSTEM.md)
+- [Architecture](../docs/ARCHITECTURE.md)
+- [Deployment Guide](../docs/DEPLOYMENT_GUIDE.md)

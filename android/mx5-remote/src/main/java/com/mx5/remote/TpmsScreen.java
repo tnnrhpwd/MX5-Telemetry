@@ -54,7 +54,7 @@ public class TpmsScreen extends Screen {
         panel.body.addView(gridFill(c, temp[2], temp[3]));
 
         for (int i = 0; i < 4; i++) {
-            age[i] = new Ui.Stat(c, p, CORNERS[i].toUpperCase() + " SEEN", "");
+            age[i] = new Ui.Stat(c, p, CORNERS[i].toUpperCase() + " SEEN", "").asStatus();
         }
         panel.body.addView(gridFill(c, age[0], age[1]));
         panel.body.addView(gridFill(c, age[2], age[3]));

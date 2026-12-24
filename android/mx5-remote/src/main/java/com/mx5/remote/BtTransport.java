@@ -190,6 +190,16 @@ abstract class BtTransport implements LinkTransport {
         }
     }
 
+    /**
+     * Wake a thread blocked in receiveLine() because the link just dropped.
+     * An empty line is never a valid protocol line, so it is a safe wake-up token:
+     * without this a peer disconnect still cost the full 3 s reply timeout before
+     * the next transport could be tried.
+     */
+    protected final void notifyClosed() {
+        lines.offer("");
+    }
+
     private String receiveLine(long timeoutMs) throws IOException {
         String line;
         try {
@@ -200,6 +210,9 @@ abstract class BtTransport implements LinkTransport {
         }
         if (line == null) {
             throw new IOException("Timed out waiting for a reply from the Pi");
+        }
+        if (line.isEmpty()) {
+            throw new IOException("Bluetooth link closed");
         }
         return line;
     }
@@ -436,6 +449,12 @@ abstract class BtTransport implements LinkTransport {
             req.put("op", "roof.disconnect");
         } else if ("/api/calibrate_imu".equals(path)) {
             req.put("op", "calibrate_imu");
+        } else if ("/api/mpg/reset".equals(path)) {
+            req.put("op", "mpg.reset");
+        } else if ("/api/led/command".equals(path)) {
+            JSONObject b = new JSONObject(body == null ? "{}" : body);
+            req.put("op", "led.command");
+            req.put("value", b.optString("command"));
         } else if ("/api/wake".equals(path)) {
             req.put("op", "wake");
         } else {

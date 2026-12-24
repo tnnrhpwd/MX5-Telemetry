@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
 """
-Test Web Remote Server - Local Development
+Web Remote Server - Local Development
 
 Runs the web remote interface locally for testing without Pi hardware.
-Simulates the display app with mock data.
+Simulates the display app with mock data. This is a long-running manual
+preview server, not a unit test (kept out of the test_*.py glob on purpose).
 
 Usage:
-    python test_web_remote.py
+    python dev_web_remote.py
     Then open: http://localhost:5000
 """
 
 import sys
 import os
 import secrets
+
+# Windows consoles default to cp1252, which cannot print the banner below.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+    except (AttributeError, ValueError):
+        pass
 
 # Add parent directory to path to import web_server
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))

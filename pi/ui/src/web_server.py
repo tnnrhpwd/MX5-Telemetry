@@ -107,6 +107,8 @@ class WebRemoteServer:
         
         self._running = False
         self._thread = None
+        self.host = None
+        self.port = None
         
         # Setup routes
         self._setup_routes()
@@ -224,7 +226,7 @@ class WebRemoteServer:
         @self._require_auth
         def update_setting():
             """Update any setting"""
-            data = request.json
+            data = request.get_json(silent=True) or {}
             payload, status = self.link.update_setting(
                 data.get('name'), data.get('value'))
             if payload.get('success'):
@@ -237,7 +239,7 @@ class WebRemoteServer:
         @self._require_auth
         def led_command():
             """Forward a bench command to the LED strip (self-test, identify, demo rpm)."""
-            data = request.json or {}
+            data = request.get_json(silent=True) or {}
             payload, status = self.link.led_command(data.get('command'))
             return jsonify(payload), status
 
@@ -398,6 +400,8 @@ class WebRemoteServer:
                 "Set MX5_WEB_TOKEN to a secret PIN/token." % host
             )
 
+        self.host = host
+        self.port = port
         self._running = True
         self._thread = threading.Thread(
             target=self._run_server,

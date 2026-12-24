@@ -1,8 +1,11 @@
-/* Mimic harness: renders the car app in a browser at 800x480.
+/* Mimic harness: renders the Android MX5 app in a browser at the car's 700x367dp panel
+ * (or as the narrow phone shell with its drawer).
  *
  * Two jobs. First, turn the tokens extracted from Palette.java into CSS custom properties,
  * so the colors here are the app's colors and not a second copy of them. Second, build
- * the shell and the nine screens as DOM, mirroring the Java view code's structure.
+ * the shell and the ten screens as DOM, mirroring the Java view code's structure. The
+ * rail, drawer, settings and LED controls are clickable so the preview behaves like the
+ * installed app.
  *
  * The parts that mirror Java deliberately keep the Java shape and names (panel, grid,
  * stat, bar, wash, pageGlow) so that reading one next to the other is easy. Where the
@@ -102,14 +105,38 @@
     };
   }
 
-  function applyTheme(el, p) {
+  function applyTheme(el, p, narrow) {
+    var dark = p.dark;
+    // Editorial glass tokens, mirroring Palette.java's glass/ground helpers.
+    var groundTop = mix(p.page, p.accent, dark ? 0.26 : 0.10);
+    var groundBottom = mix(p.page, p.primary, dark ? 0.30 : 0.12);
+    var glassTop = withAlpha(mix(p.panel, p.accent, dark ? 0.10 : 0.04), dark ? 0.80 : 0.88);
+    var glassLow = withAlpha(p.panel, dark ? 0.68 : 0.80);
+    var glassEdge = withAlpha(mix(p.panelStroke, p.accent, dark ? 0.22 : 0.10), dark ? 0.95 : 0.90);
+    var tileTop = withAlpha(mix(p.tile, p.accent, dark ? 0.15 : 0.05), dark ? 0.86 : 0.92);
+    var tileLow = withAlpha(p.tile, dark ? 0.70 : 0.82);
+    var tileEdge = withAlpha(p.panelStroke, dark ? 0.80 : 0.90);
     var vars = {
       '--page': css(p.page),
       '--page-glow': css(p.pageGlow),
+      '--ground-top': css(groundTop),
+      '--ground-bottom': css(groundBottom),
       '--panel': css(p.panel),
       '--panel-head': css(p.panelHead),
       '--panel-accent': css(p.accent),
+      '--glass-top': css(glassTop),
+      '--glass-low': css(glassLow),
+      '--glass-edge': css(glassEdge),
       '--tile': css(p.tile),
+      '--tile-top': css(tileTop),
+      '--tile-low': css(tileLow),
+      '--tile-edge': css(tileEdge),
+      '--orb-a': css(p.accent),
+      '--orb-b': css(p.primary),
+      '--orb-c': css(mix(p.accent, p.primary, 0.50)),
+      '--orb-opacity': dark ? '0.55' : '0.38',
+      '--on-accent': css(dark ? 0xFF0B1220 : 0xFFFFFFFF),
+      '--scrim': css(withAlpha(mix(p.page, 0xFF000000, dark ? 0.55 : 0.35), 0.72)),
       '--hairline': css(p.hairline),
       '--text': css(p.text),
       '--text-dim': css(p.textDim),
@@ -123,17 +150,19 @@
       '--wash-good': css(p.washGood),
       '--wash-bad': css(p.washBad),
       '--wash-warn': css(p.washWarn),
-      '--type-display': T.type.TYPE_DISPLAY + 'px',
-      '--type-title': T.type.TYPE_TITLE + 'px',
-      '--type-value': T.type.TYPE_VALUE + 'px',
-      '--type-body': T.type.TYPE_BODY + 'px',
-      '--type-label': T.type.TYPE_LABEL + 'px',
-      '--type-eyebrow': T.type.TYPE_EYEBROW + 'px',
+      '--type-display': (narrow ? T.type.PHONE_TYPE_DISPLAY : T.type.TYPE_DISPLAY) + 'px',
+      '--type-title': (narrow ? T.type.PHONE_TYPE_TITLE : T.type.TYPE_TITLE) + 'px',
+      '--type-value': (narrow ? T.type.PHONE_TYPE_VALUE : T.type.TYPE_VALUE) + 'px',
+      '--type-body': (narrow ? T.type.PHONE_TYPE_BODY : T.type.TYPE_BODY) + 'px',
+      '--type-label': (narrow ? T.type.PHONE_TYPE_LABEL : T.type.TYPE_LABEL) + 'px',
+      '--type-eyebrow': (narrow ? T.type.PHONE_TYPE_EYEBROW : T.type.TYPE_EYEBROW) + 'px',
       '--s1': T.space.S1 + 'px',
       '--s2': T.space.S2 + 'px',
       '--s3': T.space.S3 + 'px',
       '--s4': T.space.S4 + 'px',
-      '--s5': T.space.S5 + 'px'
+      '--s5': T.space.S5 + 'px',
+      '--s6': T.space.S6 + 'px',
+      '--s7': T.space.S7 + 'px'
     };
     Object.keys(vars).forEach(function (k) { el.style.setProperty(k, vars[k]); });
   }
@@ -164,6 +193,15 @@
     return r;
   }
 
+  /** A status tile mirroring Ui.Stat.asStatus(): the label is the loud thing and the
+   * state is a small tinted pill underneath it. */
+  function statusTile(cap, val, cls) {
+    var t = el('div', 'tile status-tile');
+    t.appendChild(el('div', 'caption', cap));
+    t.appendChild(el('div', 'status-pill' + (cls ? ' ' + cls : ''), val));
+    return t;
+  }
+
   function barBlock(label, pct, text) {
     var b = el('div', 'bar-block');
     var head = el('div', 'bar-head');
@@ -178,7 +216,7 @@
     return b;
   }
 
-  function panel(title, eyebrow, accentVar) {
+  function panel(title, eyebrow, accentVar, scroll) {
     var p = el('div', 'panel');
     var head = el('div', 'panel-head');
     var eb = el('div', 'panel-eyebrow', eyebrow);
@@ -187,17 +225,22 @@
     head.appendChild(eb);
     head.appendChild(tt);
     p.appendChild(head);
-    var body = el('div', 'panel-body');
+    // Mirrors Ui.Panel.setBodyScrolls(true): System, Roof and Settings are taller
+    // than the 367dp car panel and scroll instead of clipping their last row.
+    var body = el('div', 'panel-body' + (scroll ? ' scroll' : ''));
     p.appendChild(body);
     p.body = body;
     return p;
   }
 
-  function sliderBlock(label, value, min, max, color) {
+  function sliderBlock(label, value, min, max, color, unit) {
     var b = el('div', 'slider-block');
+    b.dataset.min = min;
+    b.dataset.max = max;
+    b.dataset.value = value;
     var head = el('div', 'slider-head');
     head.appendChild(el('span', null, label));
-    var v = el('span', 'val', value);
+    var v = el('span', 'val', value + (unit || ''));
     v.style.color = 'var(--' + (color || 'accent') + ')';
     head.appendChild(v);
     b.appendChild(head);
@@ -209,6 +252,24 @@
     track.appendChild(knob);
     b.appendChild(track);
     return b;
+  }
+
+  /**
+   * One arbitrary-color row. The browser's color input gives a full HSV picker
+   * (hue, saturation and value/brightness) for any stop, matching the phone's
+   * custom HSV dialog; the global Brightness slider in the Strip section is the
+   * master scale on top of every stop's own brightness.
+   */
+  function colorRow(label, hex) {
+    var r = el('div', 'swatch-row');
+    r.appendChild(el('span', 'swatch-label', label));
+    var input = document.createElement('input');
+    input.type = 'color';
+    input.className = 'color-input';
+    input.value = '#' + hex;
+    input.setAttribute('aria-label', label + ' color');
+    r.appendChild(input);
+    return r;
   }
 
   function pillRow(label, on) {
@@ -224,6 +285,26 @@
       c.appendChild(el('div', 'chip' + (i === selected ? ' on' : ''), n));
     });
     return c;
+  }
+
+  /** Every scheme in one grid; mirrors SettingsScreen.schemePicker(). */
+  function schemeGrid(opts) {
+    var grid = el('div', 'scheme-grid');
+    T.schemes.forEach(function (s) {
+      var on = s.id === opts.scheme;
+      var cell = el('div', 'scheme-option' + (on ? ' on' : ''));
+      cell.dataset.scheme = s.id;
+      var strip = el('div', 'scheme-strip');
+      var a = parseInt(s.a, 16) & 0xFFFFFF;
+      var b = parseInt(s.b, 16) & 0xFFFFFF;
+      strip.style.background = 'linear-gradient(90deg, rgb(' + ((a >> 16) & 255) + ',' +
+        ((a >> 8) & 255) + ',' + (a & 255) + '), rgb(' + ((b >> 16) & 255) + ',' +
+        ((b >> 8) & 255) + ',' + (b & 255) + '))';
+      cell.appendChild(strip);
+      cell.appendChild(el('div', 'scheme-name', s.name));
+      grid.appendChild(cell);
+    });
+    return grid;
   }
 
   function sectionLabel(text, gap) {
@@ -423,6 +504,39 @@
     return c;
   }
 
+  /**
+   * The Overview gear ladder, mirroring GearRpmView.java. Values are the same driveline
+   * math the Java view uses, evaluated at the sample speed (38 mph) and highlighted with
+   * the same current / sweet-spot / over-rev rules.
+   */
+  var GEAR_RATIOS = [0, 3.760, 2.269, 1.645, 1.187, 1.000, 0.843];
+  function gearLadder(o) {
+    var wrap = el('div', 'gear-wrap');
+    var head = el('div', 'gear-head');
+    head.appendChild(el('div', 'gear-title', 'RPM BY GEAR'));
+    head.appendChild(el('div', 'gear-hint', o ? 'waiting for speed' : 'at this speed'));
+    wrap.appendChild(head);
+    var row = el('div', 'gear-ladder');
+    var base = 4.10 * 63360 / (Math.PI * 24.3 * 60);
+    for (var g = 1; g <= 6; g++) {
+      var cell = el('div', 'gear-cell' + (g === 4 ? ' on' : ''));
+      cell.appendChild(el('div', 'g', String(g)));
+      var text;
+      if (o) {
+        text = '\u2013';
+      } else {
+        var rpm = Math.round(38 * GEAR_RATIOS[g] * base);
+        if (rpm > 7000) { cell.className += ' over'; }
+        else if (rpm >= 2400 && rpm <= 4500) { cell.className += ' sweet'; }
+        text = rpm >= 10000 ? (rpm / 1000).toFixed(1) + 'k' : String(rpm);
+      }
+      cell.appendChild(el('div', 'r', text));
+      row.appendChild(cell);
+    }
+    wrap.appendChild(row);
+    return wrap;
+  }
+
   // -------------------------------------------------------------------- screens
 
   var OFF = 'waiting';
@@ -431,25 +545,24 @@
     {
       id: 'overview', rail: 'Overview', title: 'Overview', eyebrow: 'Telemetry',
       accent: 'accent',
-      build: function (o) {
+      build: function (o, narrow) {
         var p = panel('Overview', 'TELEMETRY', 'accent');
         p.body.appendChild(tileRow([
           tile('SPEED', o ? OFF : '38', o ? 'mph' : 'mph', o ? 'dim' : null),
           tile('RPM', o ? OFF : '3120', '', o ? 'dim' : null),
           tile('GEAR', o ? OFF : '4', o ? '' : 'est', o ? 'dim' : null),
           tile('COOLANT', o ? OFF : '188', o ? '\u00b0F' : '\u00b0F', o ? 'dim' : null)
-        ], true));
+        ], !narrow));
         p.body.appendChild(tileRow([
           tile('FUEL', o ? OFF : '62', o ? '%' : '%', o ? 'dim' : null),
           tile('RANGE', o ? OFF : '218', o ? 'mi' : 'mi', o ? 'dim' : null),
           tile('BATTERY', o ? OFF : '14.2', o ? 'V' : 'V', o ? 'dim' : null),
           tile('AVG', o ? OFF : '27.4', o ? 'mpg' : 'mpg', o ? 'dim' : null)
-        ], true));
-        var bars = el('div', 'bars-strip');
-        bars.appendChild(barBlock('Fuel level', o ? 0 : 62, o ? '\u2013' : '62%'));
-        bars.appendChild(barBlock('Throttle', o ? 0 : 24, o ? '\u2013' : '24%'));
-        bars.appendChild(barBlock('Brake', 0, '0%'));
-        p.body.appendChild(bars);
+        ], !narrow));
+        var fuel = el('div', 'bars-strip');
+        fuel.appendChild(barBlock('Fuel level', o ? 0 : 62, o ? '\u2013' : '62%'));
+        p.body.appendChild(fuel);
+        p.body.appendChild(gearLadder(o));
         return p;
       }
     },
@@ -458,8 +571,16 @@
       accent: 'accent',
       build: function (o) {
         var p = panel('RPM / Speed', 'TACHOMETER', 'accent');
-        var r = el('div', 'row fill');
-        r.appendChild(gaugeWrap(gaugeSvg(o ? 0 : 3120, 6500, 7200, 8000)));
+        var r = el('div', 'row fill rpm-layout');
+        // Mirrors RpmScreen: the dial and both pedal bars share the left column on the car
+        // canvas; on a phone the CSS stacks the dial hero, a 2x2 readout grid and the pedals.
+        var left = el('div', 'gauge-column');
+        left.appendChild(gaugeWrap(gaugeSvg(o ? 0 : 3120, 6500, 7200, 8000)));
+        var bars = el('div', 'row pedal-bars');
+        bars.appendChild(barBlock('Throttle', o ? 0 : 24, o ? '\u2013' : '24%'));
+        bars.appendChild(barBlock('Brake', 0, '0%'));
+        left.appendChild(bars);
+        r.appendChild(left);
         r.appendChild(statColumn([
           ['SPEED', o ? OFF : '38', 'mph', o ? 'dim' : null],
           ['GEAR', o ? OFF : '4', 'est', o ? 'dim' : null],
@@ -467,8 +588,6 @@
           ['REDLINE', '7200', 'rpm', 'dim']
         ]));
         p.body.appendChild(r);
-        var side2 = r.querySelector('.stat-column');
-        if (side2) { side2.appendChild(barBlock('Throttle', o ? 0 : 24, o ? '\u2013' : '24%')); }
         return p;
       }
     },
@@ -505,7 +624,7 @@
           tile('COOLANT', o ? OFF : '188', '\u00b0F', o ? 'dim' : 'ok'),
           tile('INTAKE', o ? OFF : '97', '\u00b0F', o ? 'dim' : null),
           tile('AMBIENT', o ? OFF : '61', '\u00b0F', o ? 'dim' : null),
-          tile('OIL', o ? OFF : 'OK', '', o ? 'dim' : 'ok')
+          statusTile('OIL', o ? OFF : 'OK', o ? 'dim' : 'ok')
         ], true));
         p.body.appendChild(tileRow([
           tile('MAF', o ? OFF : '12.4', 'g/s', o ? 'dim' : null),
@@ -524,21 +643,22 @@
       accent: 'primary',
       build: function (o) {
         var p = panel('G-Force', 'DYNAMICS', 'primary');
-        var r = el('div', 'row fill');
-        r.appendChild(gaugeWrap(gforceSvg(o ? 0 : 0.42, o ? 0 : -0.18, 0.62)));
-        var col = statColumn([
+        var r = el('div', 'row fill gforce-layout');
+        // Mirrors GForceScreen: the scatter, cornering bar and zero button share the left
+        // column on the car canvas; on a phone they become stacked glass cards.
+        var left = el('div', 'gauge-column');
+        left.appendChild(gaugeWrap(gforceSvg(o ? 0 : 0.42, o ? 0 : -0.18, 0.62)));
+        left.appendChild(barBlock('Cornering load', o ? 0 : 38, o ? '\u2013' : '0.46 g'));
+        var action = el('div', 'row action-row');
+        action.appendChild(el('div', 'chip-button grow', 'Zero g-force'));
+        left.appendChild(action);
+        r.appendChild(left);
+        r.appendChild(statColumn([
           ['NOW', o ? OFF : '0.46', 'g', o ? 'dim' : null],
           ['PEAK TOTAL', o ? OFF : '0.62', 'g', o ? 'dim' : 'caution'],
           ['PEAK LATERAL', o ? OFF : '0.42', 'g', o ? 'dim' : null],
           ['PEAK LONG', o ? OFF : '0.46', 'g', o ? 'dim' : null]
-        ]);
-        // Paired, because they are the same quantity and are read against each other.
-        col.appendChild(tileRow([
-          tile('LAP', o ? OFF : '1:24.60', '', o ? 'dim' : null),
-          tile('BEST', o ? OFF : '1:22.15', '', o ? 'dim' : 'ok')
         ]));
-        col.appendChild(barBlock('Cornering load', o ? 0 : 38, o ? '\u2013' : '0.46 g'));
-        r.appendChild(col);
         p.body.appendChild(r);
         return p;
       }
@@ -574,27 +694,43 @@
       id: 'system', rail: 'System', title: 'System', eyebrow: 'Link',
       accent: 'accent',
       build: function (o) {
-        var p = panel('System', 'LINK', 'accent');
+        var p = panel('System', 'LINK', 'accent', true);
         p.body.appendChild(tileRow([
-          tile('PI LINK', o ? 'SET UP' : 'UP', '', o ? 'caution' : 'ok'),
-          tile('CAN BUS', o ? 'DOWN' : 'UP', '', o ? 'fault' : 'ok'),
-          tile('TPMS', o ? 'DOWN' : 'UP', '', o ? 'fault' : 'ok')
+          statusTile('PI LINK', o ? 'SET UP' : 'UP', o ? 'caution' : 'ok'),
+          statusTile('CAN BUS', o ? 'DOWN' : 'UP', o ? 'fault' : 'ok'),
+          statusTile('TPMS', o ? 'DOWN' : 'UP', o ? 'fault' : 'ok')
         ]));
         p.body.appendChild(tileRow([
-          tile('PI SCREEN', o ? OFF : '#3', '', o ? 'dim' : null),
-          tile('DEMO MODE', 'OFF', '', 'dim'),
+          statusTile('PI SCREEN', o ? OFF : '#3', o ? 'dim' : null),
+          statusTile('DEMO MODE', 'OFF', 'dim'),
           tile('MEMORY', '38', 'MB', null)
         ]));
         p.body.appendChild(sectionLabel('PI DISPLAY'));
         var ctrl = el('div', 'row');
         ctrl.appendChild(el('div', 'chip-button', '\u2191'));
+        ctrl.appendChild(el('div', 'center-note', o ? "Stepping the Pi's own screen"
+          : 'Pi is showing System'));
         ctrl.appendChild(el('div', 'chip-button', '\u2193'));
         p.body.appendChild(ctrl);
+        p.body.appendChild(sectionLabel('ACTIONS'));
+        var actions = el('div', 'row');
+        actions.appendChild(el('div', 'chip-button grow', 'Zero g-force'));
+        actions.appendChild(el('div', 'chip-button grow', 'Wake display'));
+        p.body.appendChild(actions);
+        p.body.appendChild(sectionLabel('CONNECTION'));
+        p.body.appendChild(el('div', 'field', '192.168.42.100:5000'));
+        p.body.appendChild(el('div', 'field dim', "Token, from the Pi's console"));
+        var applyRow = el('div', 'row');
+        applyRow.appendChild(el('div', 'chip-button grow', 'Connect'));
+        p.body.appendChild(applyRow);
         p.body.appendChild(sectionLabel('TRANSPORT'));
         ['USB tether: available', 'Bluetooth SPP: no paired device',
          'Bluetooth LE: no paired device'].forEach(function (line) {
           p.body.appendChild(el('div', 'hint', line));
         });
+        var reconnectRow = el('div', 'row');
+        reconnectRow.appendChild(el('div', 'chip-button grow', 'Reconnect'));
+        p.body.appendChild(reconnectRow);
         return p;
       }
     },
@@ -602,48 +738,45 @@
       id: 'roof', rail: 'Roof', title: 'Roof', eyebrow: 'RCNC-2',
       accent: 'primary',
       build: function (o) {
-        var p = panel('Roof Controller', 'RCNC-2', 'primary');
+        var p = panel('Roof Controller', 'RCNC-2', 'primary', true);
         p.body.appendChild(tileRow([
-          tile('FIRMWARE', o ? OFF : '44', '', o ? 'dim' : null),
-          tile('PORT', o ? OFF : 'ttyACM0', '', o ? 'dim' : null),
-          tile('STATE', o ? OFF : 'LINKED', '', o ? 'dim' : 'ok')
+          statusTile('FIRMWARE', o ? OFF : '44', o ? 'dim' : null),
+          statusTile('PORT', o ? OFF : 'ttyACM0', o ? 'dim' : null),
+          statusTile('STATE', o ? OFF : 'LINKED', o ? 'dim' : 'ok')
         ]));
         p.body.appendChild(sliderBlock('Speed limit', 30, 0, 30, 'accent'));
         p.body.appendChild(sectionLabel('MODE'));
         p.body.appendChild(chips(['One Touch', 'OEM', 'Valet'], 0));
-        var spacer = el('div', 'section-label gap');
-        p.body.appendChild(spacer);
         p.body.appendChild(pillRow('Auto, lower when the latch is released', true));
         p.body.appendChild(el('div', 'hint', 'One Touch for normal use. OEM restores the '
           + 'factory limits. Valet disables the roof.'));
         // The claim toggle mirrors the app's Roof screen: the label names the change it
         // performs, not the state it is in.
-        var linkRow = el('div', 'row');
-        linkRow.appendChild(el('div', 'chip-button',
+        p.body.appendChild(el('div', 'link-button',
           o ? 'Claim controller' : 'Hand back to car'));
-        p.body.appendChild(linkRow);
-        p.body.appendChild(el('div', 'hint', 'The RCNC-2 must be left alone for the roof to '
-          + 'work normally, so hand it back when you are done.'));
         return p;
       }
     },
     {
       id: 'settings', rail: 'Setup', title: 'Settings', eyebrow: 'Configuration',
       accent: 'accent',
-      build: function (o) {
-        var p = panel('Settings', 'CONFIGURATION', 'accent');
-        var cols = el('div', 'row');
-        cols.style.flex = '1 1 auto';
-        cols.style.alignItems = 'stretch';
+      build: function (o, narrow, opts) {
+        var p = panel('Settings', 'CONFIGURATION', 'accent', true);
+        // Mirrors the car layout: two natural-height columns inside the scrolling body,
+        // stacked into one column on a phone (LedScreen/SettingsScreen isNarrow branch).
+        var cols = el('div', 'row stack-on-phone');
+        cols.style.alignItems = 'flex-start';
 
         var left = el('div');
         left.style.cssText = 'flex:1 1 0; display:flex; flex-direction:column; min-width:0;';
+        left.appendChild(sectionLabel('COLOR SCHEME'));
+        left.appendChild(schemeGrid(opts));
         left.appendChild(sectionLabel('DISPLAY AND SOUND'));
         left.appendChild(sliderBlock('Brightness', 80, 0, 100, 'accent'));
         left.appendChild(sliderBlock('Volume', 70, 0, 100, 'accent'));
         left.appendChild(pillRow('Speed in mph', true));
         left.appendChild(pillRow('Demo mode', false));
-        left.appendChild(sectionLabel('SHIFT LIGHT', true));
+        left.appendChild(sectionLabel('SHIFT LIGHT'));
         left.appendChild(sliderBlock('Shift at', 6500, 3000, 8000, 'primary'));
         left.appendChild(sliderBlock('Redline', 7200, 4000, 9000, 'primary'));
 
@@ -652,12 +785,72 @@
         right.appendChild(sectionLabel('TIRE PRESSURE'));
         right.appendChild(sliderBlock('Low warning', 28, 15, 40, 'warn'));
         right.appendChild(sliderBlock('High warning', 36, 25, 55, 'warn'));
-        right.appendChild(sectionLabel('ENGINE WARNING', true));
+        right.appendChild(sectionLabel('ENGINE WARNING'));
         right.appendChild(sliderBlock('Coolant warn', 220, 180, 260, 'bad'));
-        right.appendChild(sectionLabel('LED STRIP', true));
-        right.appendChild(chips(['Center out', 'L to R', 'R to L', 'Center in'], 0));
-        right.appendChild(sectionLabel('CLUTCH DISPLAY', true));
+        right.appendChild(sectionLabel('LED STRIP'));
+        var ledLink = el('div', 'led-link', 'LED strip: Center out \u00b7 on \u203a');
+        ledLink.dataset.goto = 'led';
+        right.appendChild(ledLink);
+        right.appendChild(sectionLabel('CLUTCH DISPLAY'));
         right.appendChild(chips(['Gear', 'C for clutch', 'S for shifting', 'Dash'], 0));
+        right.appendChild(sectionLabel('TRIP COMPUTER'));
+        var tripRow = el('div', 'row');
+        tripRow.appendChild(el('div', 'chip-button grow', 'Clear MPG and range totals'));
+        right.appendChild(tripRow);
+
+        cols.appendChild(left);
+        cols.appendChild(right);
+        p.body.appendChild(cols);
+        return p;
+      }
+    },
+    {
+      id: 'led', rail: 'LED', title: 'LED Strip', eyebrow: 'Lighting',
+      accent: 'primary',
+      build: function (o) {
+        var p = panel('LED Strip', 'LIGHTING', 'primary', true);
+        var cols = el('div', 'row stack-on-phone');
+        cols.style.alignItems = 'flex-start';
+
+        var left = el('div');
+        left.style.cssText = 'flex:1 1 0; display:flex; flex-direction:column; min-width:0;';
+        left.appendChild(sectionLabel('STRIP'));
+        left.appendChild(pillRow('Strip on', !o));
+        left.appendChild(sliderBlock('Brightness', 255, 0, 255, 'accent'));
+        left.appendChild(chips(['Center out', 'Left to right', 'Right to left', 'Center in'], 0));
+        left.appendChild(chips(['Gradient', 'Wash'], 0));
+        left.appendChild(sectionLabel('COLOR RAMP'));
+        left.appendChild(pillRow('Follow theme', true));
+        left.appendChild(sliderBlock('Start RPM', 0, 0, 7900, 'accent'));
+        left.appendChild(sliderBlock('Full at', 6800, 2000, 8000, 'primary'));
+        var stopLabels = ['S1 · start', 'S2 · 21%', 'S3 · 41%', 'S4 · 66%', 'S5 · 85%', 'S6 · full'];
+        var stopColours = ['0000ff', '00dcff', '00d700', 'ffd500', 'ff8000', 'ff0000'];
+        stopLabels.forEach(function (label, i) {
+          left.appendChild(colorRow(label, stopColours[i]));
+        });
+
+        var right = el('div');
+        right.style.cssText = 'flex:1 1 0; display:flex; flex-direction:column; min-width:0;';
+        right.appendChild(sectionLabel('SHIFT LIGHT'));
+        right.appendChild(pillRow('Flash on shift', true));
+        right.appendChild(sliderBlock('Start at', 6300, 2000, 8000, 'bad'));
+        right.appendChild(sliderBlock('Flash rate', 8, 2, 15, 'bad'));
+        right.appendChild(colorRow('Color', 'ff0000'));
+        right.appendChild(sectionLabel('DIAGNOSTICS'));
+        var line = el('div', 'diag-line', o ? 'Strip: not answering' : 'Strip: OK');
+        line.style.color = o ? 'var(--bad)' : 'var(--good)';
+        right.appendChild(line);
+        right.appendChild(el('div', 'hint', o
+          ? 'No status from the Nano'
+          : '30 fps \u00b7 last -- \u00b7 full 6800 rpm \u00b7 8 Hz'));
+        var actions = el('div', 'row');
+        var selfTest = el('div', 'chip-button grow', 'Self test');
+        selfTest.dataset.toast = 'Self test sent';
+        var identify = el('div', 'chip-button grow', 'Identify');
+        identify.dataset.toast = 'Identify sent';
+        actions.appendChild(selfTest);
+        actions.appendChild(identify);
+        right.appendChild(actions);
 
         cols.appendChild(left);
         cols.appendChild(right);
@@ -668,14 +861,13 @@
   ];
 
   function lampTile(name, bad) {
-    var t = el('div', 'tile lamp');
-    t.appendChild(el('div', 'caption', name));
-    var v = el('div', 'value', bad ? 'ON' : 'OK');
-    v.style.color = bad ? 'var(--bad)' : 'var(--good)';
-    t.appendChild(v);
+    var t = el('div', 'tile lamp' + (bad ? ' bad' : ''));
     var dot = el('div', 'dot');
-    dot.style.background = bad ? 'var(--bad)' : 'var(--good)';
     t.appendChild(dot);
+    var texts = el('div', 'lamp-text');
+    texts.appendChild(el('div', 'lamp-name', name));
+    texts.appendChild(el('div', 'lamp-state ' + (bad ? 'fault' : 'ok'), bad ? 'ON' : 'OK'));
+    t.appendChild(texts);
     return t;
   }
 
@@ -685,7 +877,7 @@
   var DRAWER_GROUPS = [
     { name: 'Live', items: [0, 1, 2, 3, 4] },
     { name: 'Status', items: [5, 6] },
-    { name: 'Control', items: [7, 8] }
+    { name: 'Control', items: [7, 8, 9] }
   ];
 
   /**
@@ -728,23 +920,36 @@
    */
   function buildDrawer(opts, p) {
     var host = el('div', 'drawer-host');
-    host.appendChild(el('div', 'drawer-scrim'));
+    var scrim = el('div', 'drawer-scrim');
+    scrim.dataset.action = 'close-drawer';
+    host.appendChild(scrim);
     var panel = el('div', 'drawer-panel');
 
     DRAWER_GROUPS.forEach(function (g) {
       panel.appendChild(el('div', 'drawer-group', g.name));
       g.items.forEach(function (i) {
-        panel.appendChild(el('div',
-          'drawer-row' + (i === opts.screenIndex ? ' on' : ''), SCREENS[i].title));
+        var row = el('div',
+          'drawer-row' + (i === opts.screenIndex ? ' on' : ''), SCREENS[i].title);
+        row.dataset.index = i;
+        panel.appendChild(row);
       });
     });
 
     panel.appendChild(el('div', 'drawer-group', 'Display'));
-    panel.appendChild(el('div', 'drawer-row action', 'Scheme: ' + p.name));
-    panel.appendChild(el('div', 'drawer-row action',
-      'Theme: ' + (opts.mode === 'dark' ? 'dark' : 'light')));
+    var schemeRow = el('div', 'drawer-row action', 'Scheme: ' + p.name + ' \u203a');
+    schemeRow.dataset.goto = 'settings';
+    panel.appendChild(schemeRow);
+    var themeRow = el('div', 'drawer-row action',
+      'Theme: ' + (opts.mode === 'dark' ? 'dark' : 'light'));
+    themeRow.dataset.action = 'theme';
+    panel.appendChild(themeRow);
+    var edgeRow = el('div', 'drawer-row action', 'Edge: ' + opts.edge + ' dp');
+    edgeRow.dataset.action = 'edge';
+    panel.appendChild(edgeRow);
     panel.appendChild(el('div', 'drawer-group', 'App'));
-    panel.appendChild(el('div', 'drawer-row action danger', 'Exit'));
+    var exitRow = el('div', 'drawer-row action danger', 'Exit');
+    exitRow.dataset.action = 'close-drawer';
+    panel.appendChild(exitRow);
 
     host.appendChild(panel);
     return host;
@@ -753,9 +958,9 @@
   function buildDevice(opts) {
     var device = el('div', 'device');
     var p = palette(opts.scheme, opts.mode === 'dark');
-    applyTheme(device, p);
-
     var narrow = opts.narrow;
+    applyTheme(device, p, narrow);
+
     device.style.flexDirection = 'column';
     if (narrow) {
       // A phone is not a car canvas. See the .device.phone rule.
@@ -773,28 +978,47 @@
       device.style.setProperty('--headunit-bar', opts.headunitBar + 'px');
     }
 
-    // title row
+    // The animated editorial ground, behind the shell and panes.
+    var ambient = el('div', 'ambient');
+    for (var ob = 0; ob < 3; ob++) { ambient.appendChild(el('div', 'orb orb' + (ob + 1))); }
+    device.appendChild(ambient);
+
+    // title row: brand eyebrow, the screen as a display title with its accent rule,
+    // then the link state and the shell controls. Mirrors MainActivity.buildTopBar().
     var titleRow = el('div', 'title-row');
     var current = SCREENS[opts.screenIndex];
-    titleRow.appendChild(el('div', 'title-text', current.title));
+    var titleStack = el('div', 'title-stack');
+    titleStack.appendChild(el('div', 'title-eyebrow', 'MX5 TELEMETRY'));
+    titleStack.appendChild(el('div', 'title-text', current.title));
+    titleStack.appendChild(el('div', 'title-rule'));
+    titleRow.appendChild(titleStack);
     var pill = el('div', 'pill ' + (opts.offline ? 'off' : 'on'), opts.offline ? 'OFFLINE' : 'LINKED');
     titleRow.appendChild(pill);
     if (narrow) {
       // One line, like the Java: the title, the link state, and the way in. Scheme, theme,
       // battery and clock all live in the drawer or on the OS status bar.
       var ham = el('div', 'hamburger');
+      ham.dataset.action = 'drawer';
       for (var hb = 0; hb < 3; hb++) {
         ham.appendChild(el('span'));
       }
       titleRow.appendChild(ham);
     } else {
       titleRow.appendChild(buildStatusChip(opts));
-      titleRow.appendChild(el('div', 'chip-button', p.name));
-      titleRow.appendChild(el('div', 'chip-button', opts.mode === 'dark' ? 'Dark' : 'Light'));
+      var schemeChip = el('div', 'chip-button', 'Scheme \u203a');
+      schemeChip.dataset.goto = 'settings';
+      titleRow.appendChild(schemeChip);
+      var themeChip = el('div', 'chip-button', opts.mode === 'dark' ? 'Dark' : 'Light');
+      themeChip.dataset.action = 'theme';
+      titleRow.appendChild(themeChip);
       // Mirrors MainActivity's EDGE chip: the head unit's own bar can be over the left of
       // the projection, and this is what moves the shell clear of it.
-      titleRow.appendChild(el('div', 'chip-button', 'Edge ' + opts.edge));
-      titleRow.appendChild(el('div', 'exit-button', 'Exit'));
+      var edgeChip = el('div', 'chip-button', 'Edge ' + opts.edge);
+      edgeChip.dataset.action = 'edge';
+      titleRow.appendChild(edgeChip);
+      var exitBtn = el('div', 'exit-button', 'Exit');
+      exitBtn.dataset.action = 'close-drawer';
+      titleRow.appendChild(exitBtn);
     }
     device.appendChild(titleRow);
 
@@ -805,6 +1029,7 @@
       var rail = el('div', 'rail');
       SCREENS.forEach(function (s, i) {
         var item = el('div', 'rail-item' + (i === opts.screenIndex ? ' on' : ''));
+        item.dataset.index = i;
         item.appendChild(el('div', 'marker'));
         item.appendChild(el('span', null, s.rail));
         rail.appendChild(item);
@@ -813,7 +1038,7 @@
     }
 
     var content = el('div', 'content');
-    content.appendChild(current.build(opts.offline));
+    content.appendChild(current.build(opts.offline, narrow, opts));
     body.appendChild(content);
     device.appendChild(body);
 
@@ -859,7 +1084,10 @@
    * The contact sheet exists because judging one screen at a time hides the thing that
    * actually matters for consistency, which is whether the nine look like one app.
    */
+  var currentOpts = null;
+
   function present(opts) {
+    currentOpts = opts;
     document.body.innerHTML = '';
 
     if (opts.all) {
@@ -886,7 +1114,139 @@
       return;
     }
 
-    document.body.appendChild(buildDevice(opts));
+    var device = buildDevice(opts);
+    document.body.appendChild(device);
+    wireDevice(device, opts);
+  }
+
+  function renderWith(changes) {
+    Object.assign(currentOpts, changes);
+    syncUrl(currentOpts);
+    present(currentOpts);
+  }
+
+  function navigateTo(index) {
+    if (index < 0 || index >= SCREENS.length) { return; }
+    renderWith({ screenIndex: index, drawer: false });
+  }
+
+  function syncUrl(opts) {
+    if (!window.history || !window.history.replaceState || opts.all) { return; }
+    var q = new URLSearchParams();
+    if (opts.screenIndex !== 0) { q.set('screen', SCREENS[opts.screenIndex].id); }
+    if (opts.scheme !== 'aurora') { q.set('scheme', opts.scheme); }
+    if (opts.mode === 'light') { q.set('mode', 'light'); }
+    if (opts.offline) { q.set('offline', '1'); }
+    if (opts.drawer) { q.set('drawer', '1'); }
+    if (opts.edge !== 64) { q.set('edge', String(opts.edge)); }
+    var query = q.toString();
+    window.history.replaceState({}, '', location.pathname + (query ? '?' + query : ''));
+  }
+
+  function wireDevice(device, opts) {
+    device.addEventListener('click', function (e) {
+      var t = e.target;
+      var actionEl = t.closest('[data-action]');
+      if (actionEl) {
+        var action = actionEl.dataset.action;
+        if (action === 'drawer') { renderWith({ drawer: !opts.drawer }); return; }
+        if (action === 'close-drawer') { renderWith({ drawer: false }); return; }
+        if (action === 'scheme') {
+          var idx = 0;
+          T.schemes.forEach(function (s, i) { if (s.id === opts.scheme) { idx = i; } });
+          // Like MainActivity.rebuildUi(): the drawer closes as the shell rebuilds.
+          renderWith({ scheme: T.schemes[(idx + 1) % T.schemes.length].id, drawer: false });
+          return;
+        }
+        if (action === 'theme') {
+          renderWith({ mode: opts.mode === 'dark' ? 'light' : 'dark', drawer: false });
+          return;
+        }
+        if (action === 'edge') {
+          var presets = [0, 40, 64, 88, 112, 144];
+          var ei = presets.indexOf(opts.edge);
+          renderWith({ edge: presets[(ei + 1) % presets.length], drawer: false });
+          return;
+        }
+      }
+
+      var schemeEl = t.closest('[data-scheme]');
+      if (schemeEl) {
+        renderWith({ scheme: schemeEl.dataset.scheme, drawer: false });
+        return;
+      }
+
+      var gotoEl = t.closest('[data-goto]');
+      if (gotoEl) {
+        var targetId = gotoEl.dataset.goto;
+        for (var gi = 0; gi < SCREENS.length; gi++) {
+          if (SCREENS[gi].id === targetId) { navigateTo(gi); return; }
+        }
+        return;
+      }
+
+      var indexEl = t.closest('[data-index]');
+      if (indexEl) { navigateTo(Number(indexEl.dataset.index)); return; }
+
+      var toastEl = t.closest('[data-toast]');
+      if (toastEl) { showToast(toastEl.dataset.toast); return; }
+
+      var sw = t.closest('.switch');
+      if (sw && sw.closest('.pill-row')) {
+        var on = !sw.classList.contains('on');
+        sw.classList.toggle('on', on);
+        sw.classList.toggle('off', !on);
+        sw.textContent = on ? 'ON' : 'OFF';
+        return;
+      }
+
+      var chip = t.closest('.chips .chip');
+      if (chip) {
+        Array.prototype.forEach.call(chip.parentNode.children, function (c) {
+          c.classList.remove('on');
+        });
+        chip.classList.add('on');
+        return;
+      }
+
+      var swatch = t.closest('.swatch');
+      if (swatch) {
+        Array.prototype.forEach.call(swatch.parentNode.children, function (s) {
+          s.classList.remove('on');
+        });
+        swatch.classList.add('on');
+        return;
+      }
+
+      var track = t.closest('.slider-track');
+      if (track) {
+        var block = track.closest('.slider-block');
+        if (block) {
+          var rect = track.getBoundingClientRect();
+          var frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          var min = Number(block.dataset.min);
+          var max = Number(block.dataset.max);
+          var value = Math.round(min + (max - min) * frac);
+          block.dataset.value = String(value);
+          var val = block.querySelector('.val');
+          if (val) { val.textContent = String(value); }
+          var knob = block.querySelector('.slider-knob');
+          if (knob) { knob.style.left = (frac * 100) + '%'; }
+        }
+      }
+    });
+  }
+
+  var toastTimer = null;
+  function showToast(message) {
+    var old = document.querySelector('.mimic-toast');
+    if (old) { old.remove(); }
+    var root = document.querySelector('.device');
+    if (!root) { return; }
+    var toast = el('div', 'mimic-toast', message);
+    root.appendChild(toast);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { if (toast.parentNode) { toast.remove(); } }, 1800);
   }
 
   // ----------------------------------------------------------------------- boot
@@ -900,13 +1260,20 @@
     var edge = parseInt(q.get('edge'), 10);
     var canvas = (q.get('canvas') || '').split('x');
     var bar = parseInt(q.get('bar'), 10);
+    var narrowParam = q.get('narrow');
+    var phoneViewport = window.innerWidth < 700;
+    var narrow = narrowParam === '1' || (narrowParam !== '0' && phoneViewport);
+    // Phone/device-emulation dimensions always get the phone shell, even if an old
+    // ?all=1 contact-sheet URL is still open. Selecting phone dimensions in Edge
+    // DevTools is the signal to show the app as it appears on a phone.
+    var all = q.get('all') === '1' && !narrow;
     return {
       screenIndex: idx,
       scheme: q.get('scheme') || 'aurora',
       mode: q.get('mode') === 'light' ? 'light' : 'dark',
-      narrow: q.get('narrow') === '1',
+      narrow: narrow,
       offline: q.get('offline') === '1',
-      all: q.get('all') === '1',
+      all: all,
       drawer: q.get('drawer') === '1',
       // Mirrors MainActivity.EDGE_LEFT_CAR_DP. ?edge=0 shows what the car looked like
       // before the inset existed.
@@ -936,5 +1303,28 @@
     palette: palette,
     params: params
   };
+
+  // Edge/Chrome DevTools "dimensions: phone" resizes the viewport without reloading.
+  // Re-evaluate the shell as the viewport changes: wide -> car layout, narrow -> the
+  // phone app shell with its drawer. An explicit ?narrow=0/1 sticks.
+  var resizeTimer = null;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      if (!currentOpts) { return; }
+      var q = new URLSearchParams(location.search);
+      var explicit = q.get('narrow');
+      if (explicit === '0') { return; }
+      var phone = explicit === '1' || window.innerWidth < 700;
+      if (currentOpts.all && phone) {
+        present(params());
+      } else if (currentOpts.narrow !== phone) {
+        var next = Object.assign({}, currentOpts, { narrow: phone, all: false, drawer: false });
+        syncUrl(next);
+        present(next);
+      }
+    }, 120);
+  });
+
   present(params());
 })();

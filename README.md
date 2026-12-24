@@ -1,303 +1,114 @@
-# 🚗 MX5-Telemetry System
+# MX5 Telemetry System
 
-A real-time telemetry and visual feedback system for the 2008 Mazda Miata NC (MX-5).
+Real-time telemetry and visual feedback for a 2008 Mazda MX-5 NC: a Raspberry Pi 4B
+CAN hub, an ESP32-S3 round display, an Arduino Nano LED strip controller, and two
+Android surfaces (a parked dashboard and the Android Auto `MX5 Drive` app).
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Raspberry Pi](https://img.shields.io/badge/Raspberry_Pi-4B-C51A4A.svg)
-![Arduino](https://img.shields.io/badge/Arduino-Nano-00979D.svg)
-![ESP32-S3](https://img.shields.io/badge/ESP32--S3-Display-blue.svg)
-![Build System](https://img.shields.io/badge/Build-PlatformIO-orange.svg)
+## System at a glance
 
-## 🔗 Quick Access
+| Device | Role | Connection |
+|---|---|---|
+| **Raspberry Pi 4B** | CAN hub, settings cache, web remote, Bluetooth link, optional local pygame display | Dual MCP2515 (HS-CAN 500k + MS-CAN 125k) |
+| **ESP32-S3 round display** | Gauge screen, BLE TPMS receiver, QMI8658 IMU | USB serial from the Pi (`/dev/ttyACM0`) |
+| **Arduino Nano** | Direct HS-CAN RPM/shift LED strip controller | USB serial from the Pi (`/dev/ttyUSB0`) or local USB while flashing |
+| **Android phone** | `MX5 Remote` (parked dashboard) + `MX5 Drive` (Android Auto templates) | USB tether HTTP, Bluetooth SPP, or Bluetooth LE fallback |
 
-**Pi Network IPs:**
-- Home WiFi: `192.168.1.23` or `mx5pi.local`
-- Phone Hotspot: `10.62.26.67`
+The Pi-to-phone link tries **USB tether HTTP → Bluetooth SPP → Bluetooth LE** and
+falls back automatically. The HDMI/Pioneer route is retired; the in-motion surface is
+`MX5 Drive` on Android Auto. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
+[docs/BLUETOOTH_LINK.md](docs/BLUETOOTH_LINK.md).
 
-**Web Interface:** `http://<pi-ip>:5000`
+## Deploy to the car
 
-## 🎯 Architecture
+One command handles Android, the Pi, the ESP32, and the Nano:
 
-| Module | Hardware | Purpose | Location |
-|--------|----------|---------|----------|
-| **Pi Hub** | Raspberry Pi 4B | CAN bus hub, settings cache, HDMI to head unit | Hidden (center console/trunk) |
-| **Round Display** | ESP32-S3 1.85" Round LCD | Gauge display, BLE TPMS + G-force sensor | Replaces stock oil gauge |
-| **LED Controller** | Arduino Nano | Direct CAN → LED strip for RPM | Gauge cluster bezel |
-
-### System Overview
-
-```
-                           ┌──────────────────────────────────────────┐
-                           │            RASPBERRY PI 4B               │
-                           │         (Central Hub + Settings Cache)   │
-                           │                                          │
-┌────────────────┐         │  ┌──────────────┐    ┌──────────────┐   │
-│   OBD-II Port  │         │  │   MCP2515    │    │   MCP2515    │   │
-│                │         │  │   HS-CAN     │    │   MS-CAN     │   │
-│  HS-CAN ───────┼────┬───►│  │   (500k)     │    │   (125k)     │   │
-│  (Pin 6/14)    │    │    │  └──────────────┘    └──────────────┘   │
-│                │    │    │         │                   │           │
-│  MS-CAN ───────┼────┼───►│         └───────┬───────────┘           │
-│  (Pin 3/11)    │    │    │                 ▼                       │
-│                │    │    │  • Reads engine data (RPM, speed, etc)  │
-│  12V (Pin 16)  │    │    │  • Reads steering wheel buttons         │
-│  GND (Pin 5)   │    │    │  • Caches & distributes settings        │
-└────────────────┘    │    │  • Sends telemetry to ESP32             │
-                      │    │  • Sends LED sequence to Arduino        │
-                      │    │                                          │
-                      │    │    HDMI ─────► Pioneer AVH-W4500NEX     │
-                      │    │    Serial ───► ESP32-S3 (telemetry)     │
-                      │    │    Serial ───► Arduino (LED settings)   │
-                      │    └──────────────────────────────────────────┘
-                      │
-                      │    ┌──────────────────────────────────────────┐
-                      │    │          ESP32-S3 ROUND DISPLAY          │
-                      │    │     (Mounted in stock oil gauge hole)    │
-                      │    │                                          │
-                      │    │  • Receives telemetry from Pi (Serial)   │
-                      │    │  • Receives steering wheel buttons       │
-                      │    │  • BLE TPMS receiver → sends to Pi       │
-                      │    │  • QMI8658 IMU G-force → sends to Pi     │
-                      │    │  • Displays gauges, TPMS, G-force, etc   │
-                      │    └──────────────────────────────────────────┘
-                      │
-                      │    ┌──────────────────────────────────────────┐
-                      │    │            ARDUINO NANO                  │
-                      ├───►│        (Direct HS-CAN for RPM)           │
-                      │    │      (LED strip around gauge cluster)    │
-                      │    │                                          │
-                      │    │  • MCP2515 reads RPM directly (<1ms)     │
- BLE TPMS Sensors ────┼──► │  • Receives LED sequence from Pi         │
-   (4x cap-mount)     │    │  • Drives WS2812B LED strip              │
-                      │    │  • Independent operation if Pi offline   │
-                      │    └──────────────────────────────────────────┘
-                      │
-                      └─── Note: HS-CAN is SHARED between Pi and Arduino
-                           (via OBD-II Y-splitter or parallel tap)
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\push-hardware.ps1
 ```
 
-## ✨ Features
+Before running: phone plugged in, unlocked, USB debugging authorized; Pi powered and
+reachable (`192.168.1.23` on home Wi-Fi, `10.62.26.67` on hotspot, or `-PiHost`); ESP32
+and car Nano wired to the Pi (or the Nano plugged into the PC). The default deploy
+commits and pushes the whole working tree, builds the Android flavors in parallel with
+the Pi transaction, flashes changed firmware, restarts services in dependency order
+(CAN → Bluetooth agent → display), and requires the Pi health check to report
+`Ready: yes`.
 
-### Raspberry Pi (Central Hub)
-- **📊 Dual CAN Bus** - Reads HS-CAN (500k) + MS-CAN (125k) via MCP2515 modules
-- **🖥️ HDMI Dashboard** - Full telemetry display on Pioneer head unit
-- **🎮 Steering Wheel Controls** - Navigate UI using stock buttons (via MS-CAN)
-- **📡 Data Distribution** - Sends telemetry to ESP32-S3 via serial
-- **💾 Settings Cache** - Stores all settings and syncs to devices on startup
-- **🔄 LED Control** - Sends selected LED sequence/pattern to Arduino via serial
+When the phone shows the **MX5 Drive** system installer prompt, tap **Install/Update**
+once (up to 180 s wait). This gives the app Play install attribution without a Play
+Console account, which Android Auto requires for templated apps.
 
-### ESP32-S3 Round Display (Oil Gauge Replacement)
-- **📺 1.85" Round IPS LCD** - 360×360 pixel display
-- **🎨 Visual Gauges** - RPM, speed, temps with color-coded arc display
-- **📱 8 Synchronized Screens** - Overview, RPM, TPMS, Engine, G-Force, Diagnostics, System, Settings
-- **📡 BLE TPMS Receiver** - Receives tire pressure/temp from Bluetooth sensors → forward to Pi
-- **🎛️ QMI8658 IMU** - G-force & tilt display (see [G-Force Display Behavior](display/README.md#g-force-display-behavior))
-- **🎮 SWC Navigation** - Receives steering wheel button events from Pi
+Common flags:
 
-### Arduino Nano (LED Controller)
-- **⚡ Sub-millisecond latency** - Direct CAN bus to LED update
-- **🎯 100Hz LED refresh** - Smooth, responsive RPM visualization
-- **✨ Smooth LED Transitions** - Fractional brightness + color gradients for buttery-smooth display
-- **🔌 Independent operation** - Works even if Pi is offline
-- **📊 Direct HS-CAN** - Own MCP2515 module (shared bus with Pi)
-- **🎨 Configurable Patterns** - Receives LED sequence selection from Pi via serial
-
-## 📁 Project Structure
-
+```powershell
+.\scripts\push-hardware.ps1 -DryRun                 # print the plan, change nothing
+.\scripts\push-hardware.ps1 -Targets android -NoGit # phone only, leave tree uncommitted
+.\scripts\push-hardware.ps1 -Targets esp32,pi -Force
+.\scripts\push-hardware.ps1 -RemoteArduino          # flash the Nano wired to the Pi
 ```
+
+Run `Get-Help .\scripts\push-hardware.ps1 -Detailed` for all options. The complete
+agent runbook, failure-mode notes, and troubleshooting live in [AGENTS.md](AGENTS.md)
+and [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md).
+
+## Web remote and browser preview
+
+- **Pi web remote:** `http://<pi-ip>:5000` (set `MX5_WEB_TOKEN` to expose it on the
+  LAN; without a token it binds to localhost only). See [pi/ui/WEB_REMOTE.md](pi/ui/WEB_REMOTE.md).
+- **Android UI preview in a browser:** `python android/mimic/serve.py --port 5051`
+  serves the phone/mimic layout with live reload and a phone shell when Edge DevTools
+  uses phone dimensions. See [android/README.md](android/README.md).
+
+## Repository layout
+
+```text
 MX5-Telemetry/
-├── arduino/                    # 🎯 Arduino Nano (RPM LED Controller)
-│   ├── src/main.cpp            # LED controller firmware
-│   └── platformio.ini          # Direct CAN + LED strip + serial for settings
-│
-├── display/                    # 📺 ESP32-S3 Round Display (Oil Gauge)
-│   ├── src/main.cpp            # Display firmware
-│   ├── ui/                     # UI components & screens
-│   ├── scripts/                # Firmware backup/flash tools
-│   ├── README.md
-│   └── WORKFLOW.md             # Firmware cloning guide
-│
-├── pi/                         # 🖥️ Raspberry Pi 4B (Central Hub)
-│   ├── ui/src/                 # Python display application
-│   │   ├── main.py             # Main UI application
-│   │   ├── can_handler.py      # Dual CAN bus reader
-│   │   ├── esp32_serial_handler.py  # ESP32 communication
-│   │   ├── arduino_serial_handler.py # Arduino LED settings
-│   │   ├── settings_manager.py # Settings cache + sync
-│   │   └── screens/            # UI screens
-│   └── start_display.sh        # Startup script
-│
-├── lib/                        # 📦 Shared Arduino libraries
-│   ├── CANHandler/
-│   ├── LEDController/
-│   └── Config/
-│
-├── archive/                    # 📦 Archived (dual-arduino setup)
-│   └── dual-arduino/
-│
-├── docs/                       # 📚 Documentation
-├── build-automation/           # 🔧 Build scripts
-├── scripts/                    # 🚀 push-hardware.ps1 + env backup/restore
-└── tools/                      # 🛠️ Simulators & utilities
+├── android/          # MX5 Remote + MX5 Drive Gradle project, browser mimic
+├── arduino/          # Nano PlatformIO firmware (direct CAN + LED strip)
+├── display/          # ESP32-S3 PlatformIO firmware (round display, TPMS/IMU)
+├── pi/               # Pi Python app, web remote, Bluetooth link, systemd units/scripts
+├── lib/              # Shared Arduino/C++ libraries
+├── test/             # Shared firmware native tests
+├── tools/            # Simulators, CAN probe utilities, CC1101 tools, hardware checks
+├── scripts/          # push-hardware.ps1 + env backup/restore + secret guard
+├── docs/             # Architecture, CAN, hardware, LED, deployment, known issues
+├── state/            # Runtime state (gitignored)
+└── data/             # Runtime data (gitignored, keep data/.gitkeep)
 ```
 
-## 🚀 Quick Start
+## Documentation
 
-### Prerequisites
+| Document | What it covers |
+|---|---|
+| [AGENTS.md](AGENTS.md) | Project map, owner decisions, deploy runbook, Bluetooth FMEA, verification rules |
+| [docs/README.md](docs/README.md) | Documentation index |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Device architecture and data flow |
+| [docs/CAN_MANUAL.md](docs/CAN_MANUAL.md) | CAN IDs, byte layouts, scaling, reverse speed rule |
+| [docs/BLUETOOTH_LINK.md](docs/BLUETOOTH_LINK.md) | SPP/BLE link architecture, failure modes, protocol |
+| [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) | Deploy methods, tasks, troubleshooting |
+| [docs/LED_SYSTEM.md](docs/LED_SYSTEM.md) | LED states, ramp/start RPM settings, simulator |
+| [docs/hardware/HARDWARE.md](docs/hardware/HARDWARE.md) | Parts, wiring, TPMS and steering-wheel hardware |
+| [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | In-car findings and resolutions |
+| [docs/IN_CAR_FINDINGS_2026-11-26.md](docs/IN_CAR_FINDINGS_2026-11-26.md) | Latest in-car findings round |
+| [display/README.md](display/README.md) | ESP32-S3 display details |
+| [SECURITY.md](SECURITY.md) | Access control, secret handling, rotation/purge notes |
 
-1. **Install PlatformIO** (VS Code extension recommended)
-2. **Hardware**: See [docs/PI_DISPLAY_INTEGRATION.md](docs/PI_DISPLAY_INTEGRATION.md) for full parts list
+## Tests and validation
 
-### 🔌 Deployment Overview
-
-**One command updates every device:**
+Pure Python unit tests are standalone scripts and also run in CI
+(`.github/workflows/firmware-build.yml`). Examples:
 
 ```powershell
-.\scripts\push-hardware.ps1
+.\venv\Scripts\python.exe pi\ui\src\test_link_protocol.py
+.\venv\Scripts\python.exe pi\ui\src\test_web_server_behavior.py
+.\venv\Scripts\python.exe tools\simulators\led_simulator\test_led_engine.py
 ```
 
-It commits and pushes whatever is pending, then puts that exact commit on the hardware:
+Firmware builds: `pio run -d arduino -e nano` and `pio run -d display`.
+Android builds/lint: `cd android; .\gradlew.bat :mx5-remote:assembleParkedDebug :mx5-remote:assembleDriveDebug`.
+Manual audio check (`pi/ui/src/sound_check.py`) and the local preview server
+(`pi/ui/dev_web_remote.py`) are intentionally not named `test_*.py`.
 
-| Target | What the script does |
-|--------|----------------------|
-| **Android** | Builds `MX5 Remote` (parked) + `MX5 Drive` and `adb install -r`s both to the plugged-in phone |
-| **Arduino Nano** | Builds and uploads the LED firmware to the Nano on this PC's USB port |
-| **ESP32-S3** | Builds and flashes the round-display firmware on the Pi's USB (`/dev/ttyACM0`) |
-| **Raspberry Pi** | `git pull` + `systemctl restart mx5-display` |
+## License
 
-Only devices whose sources changed since the last push are reflashed, so repeat runs are
-fast. Useful switches:
-
-```powershell
-.\scripts\push-hardware.ps1 -DryRun                  # show the commands, change nothing
-.\scripts\push-hardware.ps1 -Targets esp32,pi        # display firmware + Pi only
-.\scripts\push-hardware.ps1 -Force                   # reflash everything, even if unchanged
-.\scripts\push-hardware.ps1 -NoGit                   # deploy the current tree, no commit/push
-.\scripts\push-hardware.ps1 -RemoteArduino           # flash the Nano wired to the Pi instead
-```
-
-Run `Get-Help .\scripts\push-hardware.ps1 -Detailed` for the full parameter list. The Pi
-is auto-discovered (`$env:PI_HOST` → `mx5pi.local` → `192.168.1.23` → `10.62.26.67`);
-override with `-PiHost`.
-
-<details>
-<summary>Per-device manual commands (what the script runs)</summary>
-
-| Device | Upload Method | Connection |
-|--------|---------------|------------|
-| **Arduino Nano** | **Local** (plug into PC) | USB to PC |
-| **ESP32-S3** | **Remote** via Pi SSH | USB to Pi (192.168.1.23) |
-| **Pi Application** | **Remote** via SSH | Git pull + systemctl |
-| **Android** | **Local** via adb | USB to PC (or `adb connect`) |
-
-### Arduino Nano (Requires Local Connection)
-
-The Arduino Nano must be plugged directly into your PC:
-
-```powershell
-# Build and upload (Arduino plugged into PC)
-pio run -d arduino --target upload
-
-# Monitor serial output
-pio device monitor -b 115200
-```
-
-### ESP32-S3 Display (Remote Upload via Pi)
-
-The ESP32-S3 is permanently connected to the Pi's USB (192.168.1.23). Upload remotely using VS Code task:
-
-**`Ctrl+Shift+P` → "Tasks: Run Task" → "Pi: Flash ESP32 (Remote)"**
-
-This pulls the latest code on the Pi and flashes the ESP32 in one step (~68 seconds).
-
-<details>
-<summary>Task runs this command:</summary>
-
-```bash
-ssh pi@192.168.1.23 'cd ~/MX5-Telemetry && git pull && ~/.local/bin/pio run -d display --target upload'
-```
-</details>
-
-### Pi Display Application (Remote Update)
-
-```powershell
-# Push code to GitHub, then update Pi
-git push
-ssh pi@192.168.1.23 'cd ~/MX5-Telemetry && git pull && sudo systemctl restart mx5-display'
-```
-
-Or use VS Code task: **Pi: Git Pull & Restart UI**
-
-</details>
-
-## 🔌 Hardware Requirements
-
-### Raspberry Pi 4B (Central Hub)
-
-| Component | Model | Interface | Notes |
-|-----------|-------|-----------|-------|
-| Raspberry Pi | 4B (2GB+) | - | Central hub, settings cache |
-| MCP2515 Module | x2 | SPI | HS-CAN (GPIO8) + MS-CAN (GPIO7) |
-| HDMI Cable | Micro HDMI | HDMI | To Pioneer head unit |
-
-### ESP32-S3 Round Display (Replaces Oil Gauge)
-
-| Component | Model | Notes |
-|-----------|-------|-------|
-| Display | Waveshare ESP32-S3-Touch-LCD-1.85 | 360×360 IPS, mounts in oil gauge hole |
-| TPMS Sensors | BLE Cap-mount | x4, data forwarded to Pi |
-| IMU | QMI8658 (built-in) | G-force data forwarded to Pi |
-
-### Arduino Nano (LED Controller)
-
-| Component | Model | Interface | Notes |
-|-----------|-------|-----------|-------|
-| Microcontroller | Arduino Nano V3.0 | USB | ATmega328P, 16MHz |
-| CAN Controller | MCP2515 + TJA1050 | SPI | Shares HS-CAN bus with Pi |
-| LED Strip | WS2812B | Digital | 20 LEDs, mounted around gauge cluster |
-| Power Supply | LM2596 | - | 12V → 5V buck converter |
-
-## 📚 Documentation
-
-| Document | Description |
-|----------|-------------|
-| [docs/PI_DISPLAY_INTEGRATION.md](docs/PI_DISPLAY_INTEGRATION.md) | **⭐ Main architecture guide** |
-| [docs/hardware/WIRING_GUIDE.md](docs/hardware/WIRING_GUIDE.md) | Complete wiring guide |
-| [display/README.md](display/README.md) | ESP32-S3 display setup |
-| [display/WORKFLOW.md](display/WORKFLOW.md) | Firmware cloning workflow |
-| [docs/development/PLATFORMIO_GUIDE.md](docs/development/PLATFORMIO_GUIDE.md) | PlatformIO setup |
-
-## 🔧 VS Code Tasks
-
-Use `Ctrl+Shift+P` → "Tasks: Run Task" to access:
-
-**Deploy:**
-- Push to Hardware (All) — runs `scripts/push-hardware.ps1`
-
-**Arduino:**
-- PlatformIO: Build Arduino
-- PlatformIO: Upload Arduino
-- PlatformIO: Upload and Monitor Arduino
-
-**Display (ESP32-S3):**
-- PlatformIO: Build Display (ESP32-S3)
-- PlatformIO: Upload Display (ESP32-S3)
-- ESP32-S3: Backup Firmware
-- ESP32-S3: Flash Firmware
-
-**Simulators:**
-- Start ESP32-S3 UI Simulator
-- Start Raspberry Pi UI Simulator
-- Start Combined UI Simulator
-
-## 📦 Archived: Dual-Arduino Setup
-
-The previous dual-arduino configuration (master + slave) has been archived to `archive/dual-arduino/`. This setup supported GPS logging and SD card data export but had higher latency (~70ms) and serial corruption issues.
-
-The current architecture uses the Raspberry Pi as the data hub, with Arduino dedicated only to the LED strip for maximum responsiveness.
-
-See [archive/dual-arduino/README.md](archive/dual-arduino/README.md) for historical reference.
-
-## 📄 License
-
-MIT License - See [LICENSE](LICENSE) for details.
+MIT License — see [LICENSE](LICENSE).

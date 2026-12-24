@@ -238,8 +238,8 @@ table is the quick reference. Every line is `\n`-terminated and every command re
 | **Set Sequence** | `SEQ:n` | Select LED pattern (1-4) | `SEQ:2` |
 | **Query Sequence** | `SEQ?` | Get current pattern | `SEQ?` |
 | **Ping** | `PING` | Connection test and identity check | `PING` |
-| **Color ramp** | `RAMP:<rpm>:<rrggbb>,…` | 2–6 stops; the last stop is also the rpm at which the strip is full | `RAMP:0:0000ff,2800:00d700,6800:ff0000` |
-| **Configuration** | `CFG:<k>=<v>,…` | `bright` 0-255, `theme` 0/1, `full` rpm, `pot` 0/1, `en` 0/1, `mode` 0/1, `shift` rpm (0 = off), `hz` 2-15, `scol` rrggbb | `CFG:en=1,mode=0,shift=6300,hz=8,scol=ff0000` |
+| **Color ramp** | `RAMP:<rpm>:<rrggbb>,…` | 2–6 stops; the **first stop is Start RPM** (bar dark below it, first LED lights there), the **last stop is Full at RPM**, and the stops between sit at fixed fractions of that span. Colors are arbitrary 24-bit `rrggbb`, so each stop carries its own hue, saturation and brightness. | `RAMP:2000:0000ff,3000:00dcff,6800:ff0000` |
+| **Configuration** | `CFG:<k>=<v>,…` | `bright` 0-255 (master global scale), `theme` 0/1, `full` rpm, `start` rpm, `pot` 0/1, `en` 0/1, `mode` 0/1, `shift` rpm (0 = off), `hz` 2-15, `scol` rrggbb | `CFG:en=1,mode=0,shift=6300,hz=8,scol=ff0000` |
 | **Query config** | `CFG?` | Prints the live configuration as one `CFG:` line | `CFG?` |
 | **Persist** | `CFG:save` | Writes the config block to EEPROM (explicit, so a slider drag cannot wear it) | `CFG:save` |
 | **Reset** | `CFG:reset` | Watchdog reboot, proves a save survived a power cycle | `CFG:reset` |
@@ -254,8 +254,8 @@ table is the quick reference. Every line is `\n`-terminated and every command re
 | **Acknowledge** | `OK:<what>` / `ERR:<what>` | Command result | `OK:CFG`, `ERR:RAMP` |
 | **Sequence** | `SEQ:n` | Current sequence | `SEQ:1` |
 | **Pong** | `PONG` | Alive response | `PONG` |
-| **Config** | `CFG:seq=…,full=…,dim=…,bright=…,stops=…,ramp=…,en=…,mode=…,shift=…,hz=…,scol=…` | Live configuration | see `CFG?` |
-| **Status** | `STATUS:CAN=1,RPM=812,SEQ=1,ERR=0,FPS=320,LAST=0x201,FULL=6800,DIM=0,EN=1,MODE=0,SHIFT=6300,HZ=8,PER=20000,LAG=3100` | Once a second; the only way to tell a dead strip from a real 0 rpm. `PER` is the measured 0x201 period in µs and `LAG` the worst loop iteration in the last second — together they separate "the ECU is slow", "the loop is blocked" and "10 ranks just look coarse" | |
+| **Config** | `CFG:seq=…,full=…,start=…,dim=…,bright=…,stops=…,ramp=…,en=…,mode=…,shift=…,hz=…,scol=…` | Live configuration | see `CFG?` |
+| **Status** | `STATUS:CAN=1,RPM=812,SEQ=1,ERR=0,FPS=320,LAST=0x201,FULL=6800,START=0,DIM=0,EN=1,MODE=0,SHIFT=6300,HZ=8,PER=20000,LAG=3100` | Once a second; the only way to tell a dead strip from a real 0 rpm. `PER` is the measured 0x201 period in µs and `LAG` the worst loop iteration in the last second — together they separate "the ECU is slow", "the loop is blocked" and "10 ranks just look coarse" | |
 
 **Baud Rate:** 115200 bps. It was 9600, which could not carry the ~130-byte `STATUS:` line
 without filling the AVR's transmit ring and blocking the LED loop for about 50 ms of every
@@ -301,13 +301,23 @@ The defaults below are what the firmware boots with, and they are also what the 
 | 5800 | `#ff8000` | spirited |
 | 6800 | `#ff0000` | redline |
 
-Every stop has one channel at zero. That is what keeps the bar saturated: the colour is
-interpolated between stops in RGB, so a stop with a lifted channel drags both of its
-segments toward grey. The previous green (`#32d782`, 77% saturated) and yellow (`#ffd23c`,
-76%) made the bar measure 50% saturation at 3300 rpm, which is what the owner saw as
-"washed out". With zero channels on both ends of every segment the whole bar measures 100%,
-in both modes and under dark-mode dimming — verified against the compiled firmware, and
-`palette_parity.py` fails if a future edit reintroduces a lifted stop.
+Every stop has one channel at zero by default. That is what keeps the default bar
+saturated, but it is no longer a restriction on custom ramps: the app's LED Strip editor
+opens a full HSV picker (Hue 0–360, Saturation 0–100, Brightness 0–100) for every stop and
+for the shift light, so the user can set any RGB color at any of the six percentage points
+(S1 at Start RPM, S2–S5 at 21/41/66/85 % of the Start→Full span, S6 at Full at). A stop's
+Brightness is its HSV Value and is stored in the `rrggbb` color itself, so it interpolates
+with the rest of the ramp. The **Brightness** slider in the Strip section is the master
+global scale (`led_brightness` → NeoPixel `setBrightness`): changing it scales every stop,
+while the per-stop brightness values stay in the ramp. The old fixed eight-dot swatch row
+is gone.
+
+The "Start RPM" slider (0–7900 rpm, default 0) sets the first stop: below it the strip is
+dark, at it the first LED lights, and the last stop is Full at RPM (default 6800). A start
+of 0 keeps the original behavior including the idle marker at 0 rpm; a start above 0 turns
+the bar off below that RPM. Start and Full are kept at least 100 rpm apart in the editor,
+and the firmware stores the start in the first ramp stop so the existing `RAMP:` line and
+EEPROM block carry it without a new field.
 
 ### CAN Configuration
 
@@ -323,16 +333,16 @@ in both modes and under dark-mode dimming — verified against the compiled firm
 
 ## LED Simulator
 
-[`tools/simulators/led_simulator/led_simulator_v3.py`](../../tools/simulators/led_simulator/led_simulator_v3.py)
+[`tools/simulators/led_simulator/led_simulator_v3.py`](../tools/simulators/led_simulator/led_simulator_v3.py)
 shows the strip without the hardware: drag the rpm and the bar follows. It is not a
 lookalike — every frame comes from
-[`led_engine.py`](../../tools/simulators/led_simulator/led_engine.py), a line-by-line port
+[`led_engine.py`](../tools/simulators/led_simulator/led_engine.py), a line-by-line port
 of the rendering in [`arduino/src/main.cpp`](../arduino/src/main.cpp), so the ramp, the
 fill geometry, the fractional tip, the dim scale and the brightness math are the same code.
 
-**What it can show:** every fill pattern, gradient vs wash, the "Full at" scale, all six
-ramp stops, dark-mode dimming, the shift light, the CAN-offline pattern, the error scanner,
-self test and identify.
+**What it can show:** every fill pattern, gradient vs wash, the "Start RPM" and "Full at"
+scale, all six ramp stops (including custom colors/brightness), dark-mode dimming, the
+shift light, the CAN-offline pattern, the error scanner, self test and identify.
 
 **Usage:**
 ```bash
@@ -342,14 +352,14 @@ python tools/simulators/led_simulator/led_simulator_v3.py --pi 192.168.42.100:50
                                                         # start from the car's settings
 ```
 
-Windows: [`LED_Simulator.bat`](../../tools/simulators/led_simulator/LED_Simulator.bat)
+Windows: [`LED_Simulator.bat`](../tools/simulators/led_simulator/LED_Simulator.bat)
 (double-click) or
-[`run_simulator.bat`](../../tools/simulators/led_simulator/run_simulator.bat) (keeps the
-console). See [the simulator README](../../tools/simulators/led_simulator/README.md).
+[`run_simulator.bat`](../tools/simulators/led_simulator/run_simulator.bat) (keeps the
+console). See [the simulator README](../tools/simulators/led_simulator/README.md).
 
 **Keep it honest:** after changing `arduino/src/main.cpp`, mirror the change in
 `led_engine.py` and run
-`python tools/simulators/led_simulator/test_led_engine.py`. Those 43 tests encode the
+`python tools/simulators/led_simulator/test_led_engine.py`. Those 57 tests encode the
 firmware's arithmetic, so a failure means the simulator has drifted from the strip.
 
 ---
@@ -385,10 +395,10 @@ firmware's arithmetic, so a failure means the simulator has drifted from the str
 
 ## See Also
 
-- [ARCHITECTURE.md](../ARCHITECTURE.md) - Complete system design
-- [BUILD_AND_UPLOAD.md](../BUILD_AND_UPLOAD.md) - Build & upload guide
-- [hardware/WIRING_GUIDE.md](../hardware/WIRING_GUIDE.md) - Complete wiring diagrams
-- [tools/simulators/README.md](../../tools/simulators/README.md) - LED simulator documentation
+- [ARCHITECTURE.md](ARCHITECTURE.md) - Complete system design
+- [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) - Build, flash & deploy guide
+- [hardware/HARDWARE.md](hardware/HARDWARE.md) - Complete wiring and parts
+- [LED simulator README](../tools/simulators/led_simulator/README.md) - LED simulator documentation
 
 ---
 

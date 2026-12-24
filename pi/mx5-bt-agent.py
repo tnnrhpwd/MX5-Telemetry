@@ -480,6 +480,10 @@ def watch_advertising(bus, env):
 
     if active > 0:
         _adv["stale"] = 0
+        # Recovered on its own (or after an earlier restart): clear the restart budget
+        # so a later bluetoothd crash does not inherit an exhausted counter and leave
+        # the advertisement missing for ever.
+        _adv["restarts"] = 0
         return True
 
     if not display_is_active():

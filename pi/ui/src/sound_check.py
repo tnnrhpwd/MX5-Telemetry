@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Test sound playback on Pi"""
+"""Manual audio check on the Pi (plays a 440 Hz tone; needs an audio device).
+
+Not part of the automated unit tests: kept out of the test_*.py glob because it
+requires ALSA / speakers.
+"""
 import os
 os.environ['SDL_AUDIODRIVER'] = 'alsa'
 

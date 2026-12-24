@@ -1,0 +1,14 @@
+[Unit]
+Description=MX5 Telemetry CAN interface setup
+# The setup script is idempotent: it takes the interfaces down before applying
+# bitrate/listen-only settings and brings them back up.
+After=network.target local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mx5-can-setup.sh
+RemainAfterExit=yes
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target

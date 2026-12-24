@@ -1,6 +1,7 @@
 package com.mx5.remote;
 
 import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -43,13 +44,13 @@ public class Chips extends LinearLayout {
                         ViewGroup.LayoutParams.WRAP_CONTENT));
             }
             final int value = values[i];
-            TextView b = Ui.label(c, 10f, p.text);
+            TextView b = Ui.label(c, Ui.body(c), p.text);
             b.setText(names[i]);
             b.setGravity(Gravity.CENTER);
-            b.setPadding(Ui.dp(c, 6), Ui.dp(c, 12), Ui.dp(c, 6), Ui.dp(c, 12));
+            b.setPadding(Ui.dp(c, 8), Ui.dp(c, Screen.isNarrow(c) ? 11 : 9),
+                    Ui.dp(c, 8), Ui.dp(c, Screen.isNarrow(c) ? 11 : 9));
             b.setClickable(true);
             b.setFocusable(true);
-            b.setBackground(Ui.rounded(c, 0x00000000, 8f));
             b.setOnClickListener(v -> {
                 select(value);
                 onPick.onPick(value);
@@ -57,6 +58,7 @@ public class Chips extends LinearLayout {
             row.addView(b, Ui.cell(c, 2));
             buttons.add(b);
         }
+        select(values.length > 0 ? values[0] : 0);
     }
 
     /** Highlight the chip carrying this value, clearing the rest. */
@@ -65,7 +67,13 @@ public class Chips extends LinearLayout {
             boolean on = values[i] == value;
             TextView b = buttons.get(i);
             b.setTextColor(on ? color : palette.text);
-            b.setBackground(Ui.rounded(ctx, on ? Palette.alpha(color, 0.24f) : 0x00000000, 8f));
+            b.setTypeface(on ? Ui.bold() : null);
+            GradientDrawable d = Ui.rounded(ctx, on ? Palette.alpha(color, palette.dark ? 0.24f : 0.16f)
+                    : Palette.alpha(palette.track, palette.dark ? 0.45f : 0.55f), 12f);
+            if (on) {
+                d.setStroke(Math.max(1, Ui.dp(ctx, 1)), Palette.alpha(color, 0.55f));
+            }
+            b.setBackground(d);
         }
     }
 }

@@ -49,10 +49,12 @@ final class SppTransport extends BtTransport {
 
     private final DeviceSource devices;
 
-    private BluetoothSocket socket;
-    private InputStream in;
-    private OutputStream out;
-    private Thread reader;
+    // Read across the reader/writer/connect threads as well as the request thread, so
+    // publish changes rather than relying on lock visibility alone.
+    private volatile BluetoothSocket socket;
+    private volatile InputStream in;
+    private volatile OutputStream out;
+    private volatile Thread reader;
 
     /**
      * Whether the insecure socket variant is the one that works with this Pi.
@@ -111,6 +113,12 @@ final class SppTransport extends BtTransport {
 
     @Override
     protected void open() throws IOException {
+        // Drop the dead socket first: its reader has exited, so isOpen() was false, but the
+        // old RFCOMM connection and its file descriptors were still held. Replacing the
+        // fields without closing it leaked a client on the Pi and left the next session
+        // fighting the old one.
+        closePipe();
+
         android.bluetooth.BluetoothDevice device = devices.device();
         if (device == null) {
             throw new IOException(devices.reason());
@@ -227,6 +235,7 @@ final class SppTransport extends BtTransport {
     }
 
     private void startReader(InputStream input) {
+        final BluetoothSocket owner = socket;
         reader = new Thread(() -> {
             byte[] buf = new byte[512];
             try {
@@ -234,18 +243,27 @@ final class SppTransport extends BtTransport {
                     int n = input.read(buf);
                     if (n < 0) {
                         Log.d("MX5Link", "SPP peer closed the link");
-                        return;             // peer closed
+                        break;              // peer closed
                     }
                     if (n > 0) {
+                        // A replaced socket's old reader must not feed late bytes into the
+                        // new session's line buffer.
+                        if (socket != owner) {
+                            return;
+                        }
                         byte[] part = new byte[n];
                         System.arraycopy(buf, 0, part, 0, n);
                         feed(part);
                     }
                 }
             } catch (IOException e) {
-                // Connection gone. The queue simply stops filling, so a pending
-                // receiveLine times out rather than hanging for ever.
                 Log.d("MX5Link", "SPP read failed: " + e);
+            } finally {
+                if (socket == owner) {
+                    // Wake any thread waiting on a reply instead of making it pay the
+                    // full timeout for a socket that is already gone.
+                    notifyClosed();
+                }
             }
         }, "spp-read");
         reader.setDaemon(true);
@@ -300,11 +318,12 @@ final class SppTransport extends BtTransport {
 
     @Override
     protected void closePipe() {
-        closeQuietly(socket);
+        BluetoothSocket old = socket;
         socket = null;
         in = null;
         out = null;
         reader = null;
+        closeQuietly(old);
         clearReceived();
     }
 

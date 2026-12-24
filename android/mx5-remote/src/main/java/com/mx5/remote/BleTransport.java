@@ -534,6 +534,7 @@ final class BleTransport extends BtTransport {
         signal(writeLatch);
         closeGatt();
         clearReceived();
+        notifyClosed();
     }
 
     // -- callbacks ----------------------------------------------------------
@@ -573,8 +574,10 @@ final class BleTransport extends BtTransport {
             lastConnectStatus = status;
             connected = newState == BluetoothProfile.STATE_CONNECTED;
             if (!connected) {
-                // Unblocks a pending receiveLine rather than leaving it to time out.
+                // Unblocks a pending receiveLine rather than leaving it to wait out the
+                // full reply timeout after the link has already gone.
                 clearReceived();
+                notifyClosed();
             }
             signal(connectLatch);
         }

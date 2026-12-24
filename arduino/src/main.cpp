@@ -515,6 +515,8 @@ void printLedConfig() {
     cmdSerial.print(ledSequence);
     cmdSerial.print(F(",full="));
     cmdSerial.print(rpmFull);
+    cmdSerial.print(F(",start="));
+    cmdSerial.print(rampStops[0].rpm);
     cmdSerial.print(F(",dim="));
     cmdSerial.print(themeDim);
     cmdSerial.print(F(",bright="));
@@ -602,7 +604,7 @@ void handleSerialCommands() {
                     cmdSerial.println(F("PONG"));
                 }
                 else if (strncmp(cmdBuffer, "RAMP:", 5) == 0) {
-                    // RAMP:<rpm>:<rrggbb>,<rpm>:<rrggbb>,...  (the last stop is "full")
+                    // RAMP:<rpm>:<rrggbb>,<rpm>:<rrggbb>,...  (first stop = start, last = "full")
                     // Parsed into a staging table and copied in only once the whole line has
                     // been accepted: writing straight into rampStops[] meant a malformed
                     // command left the live ramp partly rewritten, a mixture of old and new
@@ -668,6 +670,14 @@ void handleSerialCommands() {
                             if (v < 2000) v = 2000;
                             if (v > 8000) v = 8000;
                             rpmFull = (uint16_t)v;
+                            if (rampStops[0].rpm > rpmFull) rampStops[0].rpm = rpmFull;
+                            lastRenderedRPM = 0xFFFF;
+                        } else if (strncmp(p, "start=", 6) == 0) {
+                            int v = atoi(p + 6);
+                            if (v < 0) v = 0;
+                            if (v > 8000) v = 8000;
+                            if (v > (int)rpmFull) v = (int)rpmFull;
+                            rampStops[0].rpm = (uint16_t)v;
                             lastRenderedRPM = 0xFFFF;
                         } else if (strncmp(p, "pot=", 4) == 0) {
                             potEnabled = (atoi(p + 4) != 0);
@@ -1024,15 +1034,36 @@ inline uint16_t predictRPM(unsigned long now_ms, uint16_t last, uint16_t prev,
 // the bottom of the ramp, and every LED in between shifts continuously as the engine
 // revs. It also removes the old single-frame jump when the leading edge crossed a zone.
 inline void renderBar(uint16_t rpm) {
-    if (rpm > rpmFull) rpm = rpmFull;
+    // The first ramp stop is the start RPM: the bar is dark below it and the first LED
+    // lights at exactly that engine speed. Keeping it in rampStops[0] means the ramp
+    // payload, EEPROM block and simulator all carry the value without a second field.
+    const uint16_t rpmStart = rampStops[0].rpm;
+    if (rpmStart >= rpmFull) {
+        if (rpm < rpmStart) {
+            strip.clear();
+            showIfChanged();
+            return;
+        }
+        rpm = rpmStart;
+    } else {
+        if (rpm < rpmStart) {
+            strip.clear();
+            showIfChanged();
+            return;
+        }
+        if (rpm > rpmFull) rpm = rpmFull;
+    }
 
     const uint8_t slots = barSlots();
-    // Fill length in 1/256ths of an LED: 256 (one LED) at idle up to `slots` at rpmFull.
-    // Fixed point for the same reason as rampColorAtRpm() - this is the hot loop.
+    // Fill length in 1/256ths of an LED: 256 (one LED) at rpmStart up to `slots` at
+    // rpmFull. Fixed point for the same reason as rampColorAtRpm() - this is the hot loop.
     const uint16_t step = (slots > 1) ? (uint16_t)(slots - 1) : 0;
-    uint16_t fill_q = 256;
-    if (rpmFull) {
-        fill_q = (uint16_t)(256UL + ((uint32_t)rpm * step * 256UL) / rpmFull);
+    uint16_t fill_q;
+    if (rpmStart >= rpmFull) {
+        fill_q = (uint16_t)((uint16_t)slots * 256);
+    } else {
+        fill_q = (uint16_t)(256UL + ((uint32_t)(rpm - rpmStart) * step * 256UL)
+                                    / (uint16_t)(rpmFull - rpmStart));
     }
     const uint8_t full = (uint8_t)(fill_q >> 8);
     const uint8_t frac_q = (uint8_t)(fill_q & 0xFF);
@@ -1062,10 +1093,14 @@ inline void renderBar(uint16_t rpm) {
         if (p_q > 65536UL) p_q = 65536UL;
 
         uint8_t r, g, b;
-        // Position mode samples each LED's share of the current rpm, so the gradient flows
-        // along the bar. Rpm mode paints the whole bar the color of the present rpm - the
-        // legacy look, kept because some people prefer one wash instead of a gradient.
-        rampColorAtRpm(colorMode ? rpm : (uint16_t)((p_q * rpm) >> 16), &r, &g, &b);
+        // Position mode samples each LED's share of the current rpm *above the start*,
+        // so the gradient always spans Start RPM -> Full at across the lit bar (with
+        // start 0 this is the original p_q * rpm). Rpm mode paints the whole bar the
+        // color of the present rpm - the legacy look, one wash instead of a gradient.
+        const uint16_t sample = colorMode
+            ? rpm
+            : (uint16_t)(rpmStart + (((uint32_t)p_q * (uint32_t)(rpm - rpmStart)) >> 16));
+        rampColorAtRpm(sample, &r, &g, &b);
 
         const uint8_t gain = (uint8_t)(((uint16_t)level * theme_scale) / 255);
         SET_LED(i,
@@ -1198,8 +1233,15 @@ inline void updateLEDs() {
         return;
     }
     
-    // RPM = 0: Show single blue LED based on sequence mode
-    if (currentRPM == 0) {
+    // Below the configured start RPM the strip is dark. When start is 0 (the default)
+    // keep the original idle marker: RPM = 0 shows a single blue LED per sequence.
+    const uint16_t rampStart = rampStops[0].rpm;
+    if (rampStart > 0 && paintRPM < rampStart) {
+        strip.clear();
+        showIfChanged();
+        return;
+    }
+    if (rampStart == 0 && currentRPM == 0) {
         strip.clear();
         switch (ledSequence) {
             case SEQ_LEFT_TO_RIGHT:
@@ -1547,6 +1589,8 @@ void loop() {
         cmdSerial.print(lastCanIdSeen, HEX);
         cmdSerial.print(F(",FULL="));
         cmdSerial.print(rpmFull);
+        cmdSerial.print(F(",START="));
+        cmdSerial.print(rampStops[0].rpm);
         cmdSerial.print(F(",DIM="));
         cmdSerial.print(themeDim);
         cmdSerial.print(F(",EN="));

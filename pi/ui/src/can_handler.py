@@ -56,13 +56,15 @@ except ImportError:
 # HS-CAN (500kbps) - Engine/Drivetrain
 class HSCanID:
     """High-Speed CAN Message IDs"""
-    ENGINE_RPM = 0x201          # RPM, speed
-    THROTTLE = 0x200            # Throttle position
+    ENGINE_RPM = 0x201          # RPM, speed, accelerator pedal
+    THROTTLE = 0x200            # Throttle valve position
     WHEEL_SPEEDS = 0x4B0        # Individual wheel speeds
-    STEERING_ANGLE = 0x4B8      # Steering wheel angle
-    BRAKE_STATUS = 0x212        # Brake pedal status
-    GEAR_POSITION = 0x231       # Current gear
-    ENGINE_TEMP = 0x420         # Coolant and ambient temps
+    STEERING_ANGLE = 0x081      # Steering angle (DSC cars, 2007+)
+    BRAKE_PRESSURE = 0x085      # Brake pressure + brake switch (DSC cars, 2007+)
+    BRAKE_STATUS = 0x212        # Body status fallback (brake switch / oil switch)
+    GEAR_POSITION = 0x231       # Clutch switch (gear ratio is estimated)
+    ENGINE_TEMP = 0x420         # Coolant temperature
+    ENGINE_DATA = 0x240         # Load, coolant, intake air temperature
     FUEL_LEVEL = 0x430          # Fuel level
     BATTERY_VOLTAGE = 0x440     # System voltage
 
@@ -89,6 +91,7 @@ class OBD2:
     MODE_CURRENT_DATA = 0x01
     PID_MAF = 0x10       # Mass Air Flow rate (g/s)
     PID_INTAKE_AIR = 0x0F  # Intake air temperature (degC + 40)
+    PID_AMBIENT_AIR = 0x46  # Ambient air temperature (degC + 40)
 
 
 # =============================================================================
@@ -170,29 +173,38 @@ class CANParser:
             return 0
 
         if raw >= 0x8000:
-            # Two's complement: the PCM wrote a plain signed value. Under the
-            # +100 km/h bias this range would mean +228 km/h or faster, which
-            # this car cannot do, so the signed reading is the only sane one.
+            # Two's complement: the PCM wrote a plain signed negative, which is
+            # already below the zero point before the offset is applied.
             kmh = (raw - 0x10000) / 100.0
         else:
             kmh = (raw - CANParser.SPEED_RAW_ZERO) / 100.0
 
-        if kmh < -CANParser.SPEED_MAX_REVERSE_KMH or kmh > CANParser.SPEED_MAX_KMH:
-            # Blanked field or corrupt frame. Report "no reading" rather than
-            # -100 km/h (which used to fake a reverse) or +555 km/h.
+        if kmh < 0:
+            # Anything below the 100 km/h zero point is negative speed. Do not
+            # discard the sign because the magnitude looks impossible: a blanked or
+            # clamped field decodes to -100 km/h, and that negative is the only
+            # reverse signal this car has. Clamp the magnitude instead of returning 0.
+            if kmh < -CANParser.SPEED_MAX_REVERSE_KMH:
+                return -1
+            return int(math.floor(kmh))
+
+        if kmh > CANParser.SPEED_MAX_KMH:
+            # Corrupt forward frame: report "no reading" rather than +555 km/h.
             return 0
 
-        return int(math.floor(kmh)) if kmh < 0 else int(kmh)
+        return int(kmh)
 
     @staticmethod
     def parse_throttle(data: bytes) -> int:
-        """Parse throttle position (ID 0x200 byte 4, legacy 0-255 scale).
+        """Parse throttle position (ID 0x200 byte 7, legacy 0-255 scale).
 
         Kept as a fallback only: the NC broadcasts the pedal position in the
         engine frame (0x201 byte 6, 0-200 = 0-100%), see parse_throttle_engine().
+        Byte 7 is the throttle valve position in S1's 0x200 map; byte 4 was a
+        guess that does not match the documented frame.
         """
-        if len(data) >= 5:
-            return int(data[4] * 100 / 255)
+        if len(data) >= 8:
+            return int(data[7] * 100 / 255)
         return 0
 
     @staticmethod
@@ -286,26 +298,31 @@ class CANParser:
     def parse_wheel_speeds(data: bytes) -> tuple:
         """Parse individual wheel speeds (ID 0x4B0)
         Returns (FL, FR, RL, RR) in km/h
+
+        Each field uses the same 0.01 km/h scale with a +100 km/h offset as the
+        vehicle speed in 0x201, so 0x2710 is a stationary wheel. Without removing
+        the offset a parked car read 100 km/h per corner.
         """
         if len(data) >= 8:
-            fl = ((data[0] << 8) | data[1]) / 100.0
-            fr = ((data[2] << 8) | data[3]) / 100.0
-            rl = ((data[4] << 8) | data[5]) / 100.0
-            rr = ((data[6] << 8) | data[7]) / 100.0
+            fl = ((data[0] << 8) | data[1]) / 100.0 - 100.0
+            fr = ((data[2] << 8) | data[3]) / 100.0 - 100.0
+            rl = ((data[4] << 8) | data[5]) / 100.0 - 100.0
+            rr = ((data[6] << 8) | data[7]) / 100.0 - 100.0
             return (fl, fr, rl, rr)
         return (0, 0, 0, 0)
     
     @staticmethod
     def parse_steering_angle(data: bytes) -> float:
-        """Parse steering wheel angle (ID 0x4B8)
-        Returns degrees, positive = right, negative = left
+        """Parse steering wheel angle (ID 0x081, DSC-equipped 2007+ cars).
+
+        S1: bytes 2-3 are a signed 16-bit angle, positive = right of centre,
+        negative = left. The raw value is returned (not displayed anywhere yet).
         """
-        if len(data) >= 2:
-            raw = (data[0] << 8) | data[1]
-            # Convert from unsigned to signed
+        if len(data) >= 4:
+            raw = (data[2] << 8) | data[3]
             if raw > 32767:
                 raw -= 65536
-            return raw / 10.0  # Typically 0.1 degree resolution
+            return float(raw)
         return 0.0
     
     @staticmethod
@@ -321,16 +338,27 @@ class CANParser:
         return 0
     
     @staticmethod
-    def parse_ambient_temp(data: bytes) -> int:
-        """Parse ambient/outside temperature (ID 0x420, byte 1)
-        Returns temperature in Fahrenheit
+    def parse_intake_temp_240(data: bytes) -> Optional[int]:
+        """Parse intake air temperature from ID 0x240 byte 4 (S1).
+
+        raw - 40 = °C. Returns Fahrenheit, or None when the frame is short.
         """
-        if len(data) >= 2:
-            # Same offset as coolant: value - 40 = °C
-            temp_c = data[1] - 40
-            temp_f = int(temp_c * 9 / 5 + 32)
-            return temp_f
-        return 0
+        if len(data) >= 5:
+            temp_c = data[4] - 40
+            return int(temp_c * 9 / 5 + 32)
+        return None
+
+    @staticmethod
+    def parse_ambient_temp_obd(data: bytes) -> Optional[int]:
+        """Parse ambient air temperature from an OBD-II PID 0x46 response.
+
+        Response layout: [len=3, mode=0x41, pid=0x46, A, ...]; A is °C + 40.
+        Returns Fahrenheit, or None when this is not an ambient reply.
+        """
+        if len(data) >= 4 and data[1] == 0x41 and data[2] == OBD2.PID_AMBIENT_AIR:
+            temp_c = data[3] - 40
+            return int(temp_c * 9 / 5 + 32)
+        return None
     
     @staticmethod
     def parse_fuel_level(data: bytes) -> float:
@@ -348,10 +376,32 @@ class CANParser:
         return 0.0
     
     @staticmethod
+    def parse_brake_percent(data: bytes) -> float:
+        """Brake pedal percentage from ID 0x085 bytes 0-1 (DSC cars, S1).
+
+        raw is big-endian; 102 is released, and each count above it is 0.2 %.
+        Clamped to 0-100 because the raw value can dip slightly below 102 when
+        the pedal is released (giving a briefly negative percentage).
+        """
+        if len(data) >= 2:
+            raw = (data[0] << 8) | data[1]
+            return max(0.0, min(100.0, 0.2 * (raw - 102)))
+        return 0.0
+
+    @staticmethod
+    def parse_brake_switch(data: bytes) -> bool:
+        """Brake switch bit (ID 0x085 byte 2 bit 0, S1)."""
+        return len(data) >= 3 and bool(data[2] & 0x01)
+
+    @staticmethod
     def parse_brake_status(data: bytes) -> bool:
-        """Parse brake pedal status (ID 0x212)"""
+        """Fallback brake switch from the 0x212 body-status frame.
+
+        Preferred decode is 0x085; this is only used on cars without DSC or
+        when 0x085 is silent.
+        """
         if len(data) >= 1:
-            return bool(data[0] & 0x08)  # Brake bit
+            return bool(data[0] & 0x08)
         return False
         
     @staticmethod
@@ -520,10 +570,11 @@ class GearEstimator:
                 recommended_gear: Suggested gear for current speed (1-6)
                 gear_color: Color indicator ('red', 'blue', 'green', 'yellow', 'cyan')
         """
-        # A negative speed is reverse gear. Full stop.
+        # Reverse is negative speed while in gear. A negative speed in neutral is a
+        # car rolling backwards in N, not reverse.
         # `estimate_gear()` checks the same thing first, so a reverse reading can never
         # fall through to the ratio match and come back as "1st".
-        if speed_mph < 0:
+        if speed_mph < 0 and not is_in_neutral:
             return (-1, False, 1.0, -1, 'green')
 
         # If CAN reports neutral, return neutral
@@ -672,7 +723,7 @@ class CANHandler:
         self._last_obd_request = 0.0
         self.obd_request_interval = 0.25   # 4 requests/second, alternating PIDs
         self._obd_pid_index = 0
-        self._obd_pids = (OBD2.PID_MAF, OBD2.PID_INTAKE_AIR)
+        self._obd_pids = (OBD2.PID_MAF, OBD2.PID_INTAKE_AIR, OBD2.PID_AMBIENT_AIR)
         self._last_obd_error_log = 0.0     # rate limit for "request could not be sent"
 
     def start(self) -> bool:
@@ -907,6 +958,11 @@ class CANHandler:
                     print(f"IAT: {intake_f}F")
                 return
 
+            ambient_f = CANParser.parse_ambient_temp_obd(data)
+            if ambient_f is not None:
+                self.telemetry.ambient_temp_f = ambient_f
+                return
+
             maf = CANParser.parse_maf(data)
             if maf > 0:
                 # Exponential average over MAF to keep the INST MPG number readable.
@@ -994,16 +1050,30 @@ class CANHandler:
             # Store steering angle if needed
             pass
             
-        elif can_id == HSCanID.BRAKE_STATUS:
-            self.telemetry.brake_percent = 100 if CANParser.parse_brake_status(data) else 0
+        elif can_id == HSCanID.BRAKE_PRESSURE:
+            # DSC cars broadcast real brake travel on 0x085 (S1). Use the
+            # percentage rather than a binary switch so the UI bars move smoothly.
+            self.telemetry.brake_percent = int(round(CANParser.parse_brake_percent(data)))
             self.brake_timestamp = time.time()
-            # Oil presence switch (TRUE/FALSE only)
+
+        elif can_id == HSCanID.BRAKE_STATUS:
+            # 0x212 is the body-status fallback. Do not let it overwrite the
+            # documented 0x085 brake pressure when that frame is live. It also
+            # carries the oil-pressure switch (byte 4 bit 0).
+            if time.time() - self.brake_timestamp > 1.0:
+                self.telemetry.brake_percent = 100 if CANParser.parse_brake_status(data) else 0
+                self.brake_timestamp = time.time()
             self.telemetry.oil_status = CANParser.parse_oil_pressure(data)
-            
+
         elif can_id == HSCanID.ENGINE_TEMP:
             self.telemetry.coolant_temp_f = CANParser.parse_coolant_temp(data)
-            self.telemetry.ambient_temp_f = CANParser.parse_ambient_temp(data)
-            
+
+        elif can_id == HSCanID.ENGINE_DATA:
+            # 0x240 byte 1 is a duplicate of coolant, byte 4 is intake air (S1).
+            intake_f = CANParser.parse_intake_temp_240(data)
+            if intake_f is not None:
+                self.telemetry.intake_temp_f = intake_f
+
         elif can_id == HSCanID.FUEL_LEVEL:
             # One rolling average feeds two consumers: the panel gets it with a
             # hysteresis deadband so the number stops twitching, and the fuel
@@ -1075,19 +1145,17 @@ class CANHandler:
         # flickers between R and 1. We hold reverse state for 500ms after speed
         # returns to 0 to prevent this.
         now = time.time()
-        # Reverse is the sign of the speed, and nothing else.
+        # Reverse is negative speed while in gear. The PCM transmits (speed + 100 km/h),
+        # so the field is offset: forward can never fall below the 100 km/h zero point,
+        # and a reading below it is negative speed. A negative speed in neutral is a car
+        # rolling backwards in N, so neutral is not reverse.
         #
-        # The PCM transmits (speed + 100 km/h), so the field is an offset, not a signed
-        # value: forward can never fall below the 100 km/h zero point, which means a
-        # reading *below* it can only mean the car is moving backwards. Removing the
-        # offset and finding a negative is therefore proof, not an inference.
-        #
-        # Neutral is deliberately NOT allowed to veto it. The neutral bit comes from
-        # 0x231, whose range semantics on this car have never been pinned down, and
-        # letting an unproven secondary signal override the primary one is part of why
-        # this stayed broken for a year. `_reverse_from_range` still wins when a
-        # discrete reverse code has been observed, since that needs no sign at all.
-        in_reverse = self._reverse_from_range or self.telemetry.speed_kmh < 0
+        # There is no discrete reverse-gear signal on this car; `_reverse_from_range`
+        # stays only as an inert escape hatch for an observed 0x231 code (the set ships
+        # empty).
+        in_reverse = self._reverse_from_range or (
+            self.telemetry.speed_kmh < 0 and not self.telemetry.is_in_neutral
+        )
 
         # One line per state change. A single shift into R now answers the question
         # the capture tools were written for - whether this car actually broadcasts
@@ -1110,9 +1178,10 @@ class CANHandler:
             self.telemetry.recommended_gear = -1
             self.telemetry.gear_color = 'green'
             return
-        elif now < self._reverse_hold_until and self.telemetry.speed_kmh == 0:
+        elif (now < self._reverse_hold_until and self.telemetry.speed_kmh == 0
+              and not self.telemetry.is_in_neutral):
             # Speed returned to 0 but we were just in reverse - hold reverse state
-            # Only hold if speed is exactly 0 (not positive/moving forward)
+            # Only hold if speed is exactly 0 (not positive/moving forward) and in gear
             self.telemetry.gear = -1  # -1 = Reverse
             self.telemetry.is_in_reverse = True
             self.telemetry.gear_estimated = False

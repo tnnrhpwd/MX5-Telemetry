@@ -433,6 +433,34 @@ def test_the_app_fraction_table_reproduces_its_default_ramp_shape():
     assert [rpm for rpm, _ in stops] == [0, 1400, 2800, 4500, 5800, 6800]
 
 
+def test_start_rpm_keeps_the_bar_dark_below_it_and_fills_from_there():
+    colors = [rgb for _rpm, rgb in engine.DEFAULT_RAMP]
+    ramp = engine.ramp_from_fractions(6800, colors, start_rpm=2000)
+    assert ramp[0][0] == 2000 and ramp[-1][0] == 6800
+    cfg = LedConfig(ramp=ramp, full_rpm=6800)
+    black = [(0, 0, 0)] * cfg.led_count
+    assert engine.render_bar(1999, cfg) == black
+    assert engine.render_bar(0, cfg) == black
+    at_start = engine.render_bar(2000, cfg)
+    assert any(pixel != (0, 0, 0) for pixel in at_start)
+    at_full = engine.render_bar(6800, cfg)
+    assert all(pixel != (0, 0, 0) for pixel in at_full)
+    # The gradient spans Start -> Full across the lit bar: root is the first stop and the
+    # leading LED is the last one.
+    assert at_full[0] == ramp[0][1] and at_full[9] == ramp[-1][1]
+    elf = LedEngine(cfg=cfg, rpm=0)
+    assert elf.frame(0) == black
+
+
+def test_arbitrary_colors_and_per_stop_brightness_round_trip():
+    # Any hex triplet, including dark/desaturated custom stops, survives the ramp format.
+    custom = [(0, (20, 0, 40)), (1400, (0, 8, 2)), (2800, (128, 128, 128)),
+              (4500, (255, 180, 0)), (5800, (80, 0, 80)), (6800, (255, 255, 255))]
+    text = engine.format_ramp(custom)
+    assert engine.parse_ramp(text) == tuple(custom)
+    assert engine.ramp_color_at_rpm(2800, custom) == (128, 128, 128)
+
+
 def test_the_app_fraction_table_scales_with_full_at():
     colors = [rgb for _rpm, rgb in engine.DEFAULT_RAMP]
     stops = engine.ramp_from_fractions(4000, colors)

@@ -51,12 +51,13 @@ public class SliderRow extends LinearLayout {
         setOrientation(VERTICAL);
         // Vertical breathing room, so the row is a comfortable target on a car screen
         // rather than a 30px band.
-        setPadding(0, Ui.dp(c, 4), 0, Ui.dp(c, 4));
+        int vPad = Screen.isNarrow(c) ? Ui.S3 : Ui.S2;
+        setPadding(0, Ui.dp(c, vPad), 0, Ui.dp(c, vPad));
 
         LinearLayout head = Ui.row(c);
-        TextView name = Ui.label(c, 11f, p.text);
+        TextView name = Ui.label(c, Ui.body(c), p.text);
         name.setText(label);
-        valueText = Ui.label(c, 11f, color);
+        valueText = Ui.tnum(Ui.label(c, Ui.body(c), color));
         valueText.setTypeface(Ui.bold());
         head.addView(name);
         head.addView(Ui.gap(c));
@@ -68,9 +69,11 @@ public class SliderRow extends LinearLayout {
         bar.setMax(Math.max(1, (max - min) / this.step));
         bar.setProgressTintList(ColorStateList.valueOf(color));
         bar.setThumbTintList(ColorStateList.valueOf(color));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(
+                Palette.alpha(p.track, p.dark ? 0.80f : 0.90f)));
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bp.topMargin = Ui.dp(c, 3);
+        bp.topMargin = Ui.dp(c, Ui.S2);
         addView(bar, bp);
 
         // Seed the thumb before the listener is attached, so setting the initial

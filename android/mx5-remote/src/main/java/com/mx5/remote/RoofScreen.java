@@ -44,14 +44,15 @@ public class RoofScreen extends Screen {
         host = h;
         palette = p;
         panel = new Ui.Panel(c, p, "RCNC-2", "Roof Controller", p.primary);
+        panel.setBodyScrolls(true);
 
         // The roof status arrives on its own poll, so seed the tiles: an unseeded one
         // shows as an empty box, which is indistinguishable from a layout fault.
-        firmware = new Ui.Stat(c, p, "FIRMWARE", "");
+        firmware = new Ui.Stat(c, p, "FIRMWARE", "").asStatus();
         firmware.set("waiting");
-        port = new Ui.Stat(c, p, "PORT", "");
+        port = new Ui.Stat(c, p, "PORT", "").asStatus();
         port.set("waiting");
-        state = new Ui.Stat(c, p, "STATE", "");
+        state = new Ui.Stat(c, p, "STATE", "").asStatus();
         state.set("waiting", p.textDim);
         panel.body.addView(grid(c, firmware, port, state));
 
@@ -79,12 +80,13 @@ public class RoofScreen extends Screen {
         }
         panel.body.addView(modes);
 
-        // The commands sit at the bottom of the panel and the readouts at the top, so the
-        // leftover height becomes one clean break between them instead of a void under
-        // the last row.
+        // The commands sit at the bottom of the panel and the readouts at the top, so any
+        // leftover height becomes one clean break between them. wrap_content + weight
+        // keeps a zero-height filler from collapsing a heading inside the ScrollView.
         View gap = new View(c);
         gap.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         panel.body.addView(gap);
 
         LinearLayout autoRow = Ui.row(c);

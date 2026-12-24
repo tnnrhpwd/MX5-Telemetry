@@ -66,18 +66,6 @@ public final class PiClient {
     private static final long COOLDOWN_MAX_MS = 60000;
 
     /**
-     * How long one request may spend walking the fallback chain.
-     *
-     * Without a budget, a single poll could sit in three connects: the tether's 1.5s, an
-     * SPP connect that had to time out, and an 8s BLE open. The poll loop is what draws
-     * the link state, so the app went on showing the last reading, apparently frozen,
-     * for as long as fifteen seconds - which is indistinguishable from a hung app.
-     * Better to fail this poll quickly: the next one starts the attempt again, and the
-     * per-transport cooldowns above stop that from becoming hammering.
-     */
-    private static final long WALK_BUDGET_MS = 6000;
-
-    /**
      * How long a link may go unproven before its connections are dropped on principle.
      *
      * While the app is hidden there is no polling, so the last success can be minutes
@@ -98,10 +86,18 @@ public final class PiClient {
     private static final String TAG = "MX5Link";
 
     private final HttpTransport http = new HttpTransport();
-    private final List<LinkTransport> chain = new ArrayList<>();
-    private SppTransport spp;
-    private BleTransport ble;
-    private String token = "";
+    /**
+     * An immutable snapshot of the transports, replaced whole by rebuildChain().
+     *
+     * The poll thread iterates the chain while the UI thread can reconfigure or rebuild
+     * the Bluetooth transports (Connect / permission grant / token edit). A mutable
+     * ArrayList shared across those threads could throw ConcurrentModificationException
+     * or walk a half-rebuilt chain; a volatile snapshot cannot.
+     */
+    private volatile List<LinkTransport> chain = Collections.emptyList();
+    private volatile SppTransport spp;
+    private volatile BleTransport ble;
+    private volatile String token = "";
 
     /** The transport that last worked. Tried first, so the normal case costs one attempt. */
     private volatile LinkTransport active;
@@ -125,7 +121,7 @@ public final class PiClient {
     }
 
     /** Consecutive "nothing reached the Pi" results, used to escalate the backoff. */
-    private int failStreak;
+    private volatile int failStreak;
 
     /**
      * When each transport last answered, so the next attempt can start where the link
@@ -186,6 +182,11 @@ public final class PiClient {
     public void configure(String baseUrl, String token) {
         http.configure(baseUrl, token);
         this.token = token == null ? "" : token.trim();
+        // A fresh configuration is a fresh start: stale total-failure backoff from the
+        // previous address/token must not delay the first request.
+        retryAfter = 0;
+        failStreak = 0;
+        lastError = "";
         rebuildChain();
     }
 
@@ -209,6 +210,9 @@ public final class PiClient {
         rebuildChain();
         active = null;
         retryAfter = 0;
+        failStreak = 0;
+        lastError = "";
+        lastSuccessAt = 0;
         synchronized (health) {
             health.clear();
             lastGood.clear();
@@ -241,14 +245,17 @@ public final class PiClient {
     }
 
     private void rebuildChain() {
-        chain.clear();
-        chain.add(http);
-        if (spp != null) {
-            chain.add(spp);
+        List<LinkTransport> next = new ArrayList<>();
+        next.add(http);
+        SppTransport s = spp;
+        BleTransport b = ble;
+        if (s != null) {
+            next.add(s);
         }
-        if (ble != null) {
-            chain.add(ble);
+        if (b != null) {
+            next.add(b);
         }
+        chain = Collections.unmodifiableList(next);
     }
 
     public String baseUrl() {
@@ -449,6 +456,11 @@ public final class PiClient {
         return new JSONObject(request("POST", "/api/calibrate_imu", "{}"));
     }
 
+    /** Clear the stored lifetime MPG and range totals. */
+    public JSONObject resetMpg() throws IOException, JSONException {
+        return new JSONObject(request("POST", "/api/mpg/reset", "{}"));
+    }
+
     public JSONObject wake() throws IOException, JSONException {
         return new JSONObject(request("POST", "/api/wake", "{}"));
     }
@@ -482,14 +494,15 @@ public final class PiClient {
         if (sticky != null && sticky.isReady()) {
             try {
                 String out = sticky.request(method, path, body);
-                if (retryAfter != 0) {
-                    retryAfter = 0;
-                }
+                retryAfter = 0;
+                lastError = "";
                 // Recorded here too, not just on the fallback path: this is the common
                 // path, and the staleness check and the recency ordering both read it.
                 markGood(sticky);
                 return out;
             } catch (LinkTransport.Refused e) {
+                retryAfter = 0;
+                lastError = "";
                 markGood(sticky);
                 throw e;
             } catch (IOException e) {
@@ -511,7 +524,8 @@ public final class PiClient {
         // is restarted.
         List<LinkTransport> ready = new ArrayList<>();
         List<LinkTransport> cooling = new ArrayList<>();
-        for (LinkTransport t : chain) {
+        List<LinkTransport> transports = chain;
+        for (LinkTransport t : transports) {
             if (t == sticky || !t.isReady()) {
                 continue;
             }
@@ -527,12 +541,12 @@ public final class PiClient {
         // List.sort is stable, so transports that have never answered keep their order.
         ready.sort((a, b) -> Long.compare(lastGoodAt(b), lastGoodAt(a)));
 
-        long deadline = System.currentTimeMillis() + WALK_BUDGET_MS;
+        // Every ready transport is attempted once. Each transport already bounds its own
+        // call (HTTP connect, SPP's 6 s connect timeout, BLE's 9 s open budget). A single
+        // shared deadline expired while SPP was still paying its timeout and then skipped
+        // BLE - the transport that works when the Pi has no SDP record. The per-transport
+        // cooldowns above are what stop a failing walk from hammering the stack.
         for (LinkTransport t : ready) {
-            if (failure != null && System.currentTimeMillis() >= deadline) {
-                Log.w(TAG, "giving up this attempt after " + WALK_BUDGET_MS + "ms");
-                break;
-            }
             try {
                 String out = t.request(method, path, body);
                 active = t;

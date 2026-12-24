@@ -44,26 +44,65 @@ public class GForceScreen extends Screen {
     public View build(Context c, Palette p, Host h) {
         Ui.Panel panel = new Ui.Panel(c, p, "CHASSIS", "G-Force", p.accent);
 
-        LinearLayout body = Ui.row(c);
-
         view = new GForceView(c);
         view.setColors(p.text, p.textDim, p.track, p.accent, p.tile);
-        body.addView(view, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-
-        LinearLayout side = Ui.column(c);
+        bar = new Ui.Bar(c, p, "Cornering load", p.primary);
         now = new Ui.Stat(c, p, "NOW", "g");
         peakTotal = new Ui.Stat(c, p, "PEAK TOTAL", "g");
         peakLateral = new Ui.Stat(c, p, "PEAK LATERAL", "g");
         peakLongitudinal = new Ui.Stat(c, p, "PEAK LONG", "g");
-        // Filling, so the readouts spread down the column instead of bunching at the top.
+
+        // Zeroing belongs on this screen, not only on the System screen: you set the zero
+        // while looking at the readout it affects, sitting in the car on the surface you
+        // actually drive on.
+        TextView calibrate = calibrateButton(c, p);
+        calibrate.setOnClickListener(v -> runCalibrate(h));
+
+        if (Screen.isNarrow(c)) {
+            LinearLayout page = Ui.column(c);
+            LinearLayout hero = Ui.glassBox(c, p, 22f);
+            hero.addView(view, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(c, 270)));
+            page.addView(hero, Ui.stack(c, 3));
+
+            page.addView(grid(c, now, peakTotal, peakLateral, peakLongitudinal), Ui.stack(c, 0));
+
+            LinearLayout controls = Ui.glassBox(c, p, 18f);
+            controls.addView(bar);
+            LinearLayout actionRow = Ui.row(c);
+            actionRow.addView(calibrate, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams alp = Ui.stack(c, 0);
+            alp.topMargin = Ui.dp(c, Ui.S4);
+            controls.addView(actionRow, alp);
+            page.addView(controls, Ui.stack(c, 3));
+
+            panel.body.addView(page, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return panel;
+        }
+
+        LinearLayout body = Ui.row(c);
+
+        // Car canvas: left is the scatter with the cornering bar and zero button; right
+        // is the full-height peak column.
+        LinearLayout left = Ui.column(c);
+        left.addView(view, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        left.addView(bar, Ui.stack(c, 3));
+
+        LinearLayout actionRow = Ui.row(c);
+        actionRow.addView(calibrate, Ui.cell(c, 2));
+        left.addView(actionRow, Ui.stack(c, 1));
+        body.addView(left, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        LinearLayout side = Ui.column(c);
         side.addView(now, Ui.stackFill(c, 3));
         side.addView(peakTotal, Ui.stackFill(c, 3));
         side.addView(peakLateral, Ui.stackFill(c, 3));
         side.addView(peakLongitudinal, Ui.stackFill(c, 3));
-
-        bar = new Ui.Bar(c, p, "Cornering load", p.primary);
-        side.addView(bar, Ui.stack(c, 3));
 
         body.addView(side, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.MATCH_PARENT, 0.55f));
@@ -71,26 +110,19 @@ public class GForceScreen extends Screen {
         panel.body.addView(body, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Zeroing belongs on this screen, not only on the System screen: you set the zero
-        // while looking at the readout it affects, sitting in the car on the surface you
-        // actually drive on.
-        TextView calibrate = calibrateButton(c, p);
-        calibrate.setOnClickListener(v -> runCalibrate(h));
-        LinearLayout actionRow = Ui.row(c);
-        actionRow.addView(calibrate, Ui.cell(c, 2));
-        panel.body.addView(actionRow, Ui.stack(c, 1));
-
         return panel;
     }
 
     private static TextView calibrateButton(Context c, Palette p) {
-        TextView t = Ui.label(c, 11f, p.primary);
+        TextView t = Ui.label(c, Ui.body(c), p.onAccent());
+        t.setTypeface(Ui.bold());
         t.setText("Zero g-force");
         t.setGravity(Gravity.CENTER);
-        t.setPadding(Ui.dp(c, 10), Ui.dp(c, 8), Ui.dp(c, 10), Ui.dp(c, 8));
+        t.setPadding(Ui.dp(c, 14), Ui.dp(c, 11), Ui.dp(c, 14), Ui.dp(c, 11));
         t.setClickable(true);
         t.setFocusable(true);
-        t.setBackground(Ui.rounded(c, Palette.alpha(p.primary, 0.18f), 8f));
+        t.setBackground(Ui.accentGradient(c, p, 99f));
+        t.setElevation(Ui.dp(c, 2));
         return t;
     }
 

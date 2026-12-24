@@ -130,16 +130,16 @@ class MPGCalculator:
     # detected as a "refuel" event)
     FUEL_STABILIZE_SECONDS = 10.0
     
-    def __init__(self, data_dir: str = "/home/pi/MX5-Telemetry/data",
+    def __init__(self, data_dir: Optional[str] = None,
                  verbose: bool = True):
         """
         Initialize MPG calculator.
 
         Args:
-            data_dir: Directory for persistent data storage
+            data_dir: Directory for persistent data storage (defaults to repo `data/`)
             verbose: Print the periodic state line (tests switch it off)
         """
-        self.data_dir = Path(data_dir)
+        self.data_dir = Path(data_dir or default_data_dir())
         self.data_file = self.data_dir / "mpg_data.json"
         self.backup_file = self.data_dir / "mpg_data.json.bak"
         self.lock_file = self.data_dir / "mpg_data.lock"
@@ -732,9 +732,14 @@ class MPGCalculator:
 _calculator_instance: Optional[MPGCalculator] = None
 
 
-def get_mpg_calculator(data_dir: str = "/home/pi/MX5-Telemetry/data") -> MPGCalculator:
+def default_data_dir() -> str:
+    """Repo `data/` directory, independent of the checkout location."""
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', 'data'))
+
+
+def get_mpg_calculator(data_dir: Optional[str] = None) -> MPGCalculator:
     """Get or create the global MPG calculator instance"""
     global _calculator_instance
     if _calculator_instance is None:
-        _calculator_instance = MPGCalculator(data_dir)
+        _calculator_instance = MPGCalculator(data_dir or default_data_dir())
     return _calculator_instance

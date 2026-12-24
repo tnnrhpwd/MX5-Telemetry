@@ -56,7 +56,7 @@ code comments, and a comment that still pointed at the deleted `KMH_PER_1000_RPM
 
 Two things were checked and deliberately **not** changed: `Telemetry.connected` turned out to
 be `Led.connected` (live, not a dead field — the in-motion staleness check correctly uses
-`canConnected`), and the `test_parser.py` / `test_sound.py` failures are environmental
+`canConnected`), and the `test_parser.py` / `sound_check.py` failures are environmental
 (Windows console encoding, no audio device), not code.
 
 ### Drive-mode review (the in-motion Android Auto surface)

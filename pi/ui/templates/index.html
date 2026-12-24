@@ -7,7 +7,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>MX5 Remote</title>
-    <link rel="stylesheet" href="/static/style.css?v=6">
+    <link rel="stylesheet" href="/static/style.css?v=8">
 </head>
 <body>
     <script>
@@ -51,7 +51,7 @@
 
         <main class="mx-grid">
             <!-- Display -->
-            <section class="mx-panel" aria-labelledby="display-title">
+            <section class="mx-panel mx-panel--wide" aria-labelledby="display-title">
                 <div class="mx-panel-head">
                     <div>
                         <p class="mx-eyebrow">Display</p>
@@ -64,6 +64,9 @@
                 </div>
                 <div class="mx-panel-body">
                     <div class="mx-chips" id="screen-list"></div>
+                    <div class="mx-page" id="screen-content" aria-live="polite">
+                        <p class="mx-hint">Waiting for telemetry&hellip;</p>
+                    </div>
                 </div>
             </section>
 
@@ -218,14 +221,6 @@
 
                         <div class="mx-item">
                             <div class="mx-item-head">
-                                <span class="mx-label">Oil warning</span>
-                                <span class="mx-value"><span id="oil-warn-value">260</span> &deg;F</span>
-                            </div>
-                            <input class="mx-slider" type="range" id="oil-warn" min="240" max="300" step="5" value="260">
-                        </div>
-
-                        <div class="mx-item">
-                            <div class="mx-item-head">
                                 <span class="mx-label">LED sequence</span>
                                 <span class="mx-value" id="led-seq-value">Center Out</span>
                             </div>
@@ -263,6 +258,6 @@
     <div id="toast" class="mx-toast" role="status" aria-live="polite"></div>
 
     <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
-    <script src="/static/app.js?v=3"></script>
+    <script src="/static/app.js?v=5"></script>
 </body>
 </html>

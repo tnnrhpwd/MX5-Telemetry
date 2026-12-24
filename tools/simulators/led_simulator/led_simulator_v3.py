@@ -582,6 +582,10 @@ class LedSimulator(tk.Tk):
                  "Full at to 6800",
             bg=CARD, fg=DIM, font=("Segoe UI", 7), justify="left", wraplength=270)
 
+        self.start_rpm = Slider(section.body, "Start RPM", 0, 7900,
+                                self.engine.cfg.ramp[0][0], " rpm", step=100,
+                                on_change=self._on_start_rpm, color=ACCENT)
+        self.start_rpm.pack(fill="x")
         self.full_at = Slider(section.body, "Full at", 2000, 8000,
                               self.engine.cfg.full_rpm, " rpm", step=100,
                               on_change=self._on_full_at, color=PRIMARY)
@@ -823,6 +827,7 @@ class LedSimulator(tk.Tk):
         self.full_at.low = min(2000, self.engine.cfg.full_rpm)
         self.full_at.high = max(8000, self.engine.cfg.full_rpm)
         self.full_at.set(self.engine.cfg.full_rpm)
+        self.start_rpm.set(self.engine.cfg.ramp[0][0])
         self.swatches.set([rgb for _rpm, rgb in self.engine.cfg.ramp])
         self.legend.redraw()
 
@@ -866,16 +871,33 @@ class LedSimulator(tk.Tk):
         self._note_custom()
         self._show_shift_colour()
 
+    def _on_start_rpm(self, value: int) -> None:
+        """Move the bar's start, keeping Full at above it, exactly as LedScreen does."""
+        self._note_custom()
+        start = max(0, min(7900, value))
+        full = self.engine.cfg.full_rpm
+        if start >= full:
+            full = min(8000, start + 100)
+            self.engine.cfg.full_rpm = full
+            self.full_at.set(full)
+        self.engine.cfg.ramp = engine.ramp_from_fractions(full, self._swatch_colours(), start)
+        self.legend.redraw()
+
     def _on_full_at(self, value: int) -> None:
         """Re-derive the stop rpms exactly as LedScreen.pushRamp() would.
 
         From the six swatch colors, always - the app's editor has six stops and scaling
         whatever happened to be loaded (a 3-stop ramp from a hand-written RAMP: line, say)
-        would reshape it into something the app cannot produce.
+        would reshape it into something the app cannot produce. Start RPM is preserved; if
+        Full at is dragged below it, the start moves down to keep the 100 rpm gap.
         """
         self._note_custom()
+        start = self.engine.cfg.ramp[0][0]
+        if start >= value:
+            start = max(0, value - 100)
+            self.start_rpm.set(start)
         self.engine.cfg.full_rpm = value
-        self.engine.cfg.ramp = engine.ramp_from_fractions(value, self._swatch_colours())
+        self.engine.cfg.ramp = engine.ramp_from_fractions(value, self._swatch_colours(), start)
         self.legend.redraw()
 
     def _swatch_colours(self) -> List[RGB]:
@@ -894,8 +916,9 @@ class LedSimulator(tk.Tk):
             stops[index] = (stops[index][0], color)
             self.engine.cfg.ramp = tuple(stops)
         if len(stops) != len(engine.STOP_FRACTIONS):
-            self.engine.cfg.ramp = engine.ramp_from_fractions(self.engine.cfg.full_rpm,
-                                                              self._swatch_colours())
+            start = stops[0][0] if stops else 0
+            self.engine.cfg.ramp = engine.ramp_from_fractions(
+                self.engine.cfg.full_rpm, self._swatch_colours(), start)
         self.legend.redraw()
 
     def _on_smooth(self) -> None:

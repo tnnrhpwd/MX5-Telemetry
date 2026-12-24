@@ -117,10 +117,10 @@ there is complete on the car.
 
 Two things follow from it.
 
-**Some pages are taller than the car.** At 367dp the Overview, RPM, TPMS, Engine, G-Force
-and Diagnostics pages fit exactly; System, Roof and Settings are taller than the panel and
-their last rows are laid out past the bottom edge, where a `LinearLayout` does not lay them
-out at all. They are listed in
+**Three pages scroll.** At 367dp the Overview, RPM, TPMS, Engine, G-Force and Diagnostics
+pages fit exactly; System, Roof and Settings are taller than the panel, so their panel body
+is wrapped in a `ScrollView` (`Ui.Panel.setBodyScrolls(true)`) and their last rows are
+reachable by scrolling. See
 [KNOWN_ISSUES](../../docs/KNOWN_ISSUES.md#issue-17--three-pages-are-taller-than-the-head-unit).
 
 **The head unit can draw over the app.** The Pioneer puts a strip of its own on-screen

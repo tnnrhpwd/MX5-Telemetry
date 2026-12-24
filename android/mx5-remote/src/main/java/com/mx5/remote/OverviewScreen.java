@@ -112,7 +112,10 @@ public class OverviewScreen extends Screen {
         range.set(String.valueOf(t.rangeMiles));
         volts.setLevel(String.format("%.1f", t.voltage),
                 t.voltage > 0 && t.voltage < 12.0 ? Ui.Stat.CAUTION : Ui.Stat.OK);
+        // An EPA placeholder is not a measurement; say so instead of dressing it up.
+        // It goes in the unit slot so the 25sp value still fits the Overview tile.
         mpg.set(String.format("%.1f", t.averageMpg));
+        mpg.setUnit("estimated".equals(t.averageMpgSource) ? "est" : "mpg");
 
         fuelBar.set((float) (t.fuelLevelPercent / 100.0), Math.round(t.fuelLevelPercent) + "%");
         // Throttle and brake are gone from this screen: the Pi derives throttle from one

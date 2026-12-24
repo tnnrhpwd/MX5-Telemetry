@@ -4,7 +4,7 @@ The Android Auto side of the project. One module, two apps:
 
 | Module | What it is |
 | --- | --- |
-| `mx5-remote` | The car app. Replaces the Pi's HDMI display and covers everything the webapp does. |
+| `mx5-remote` | The car app. Covers the parked dashboard and the Android Auto `MX5 Drive` surface (the HDMI route is retired). |
 
 It builds twice from one source set: **MX5 Remote** (`parked` flavor) for the full
 dashboard while stopped, and **MX5 Drive** (`drive` flavor) for the templated view that
@@ -24,7 +24,7 @@ JDK itself — the SDK from `local.properties`, the JDK from `JAVA_HOME`, `java`
 `jdk`/`jre` folder beside the SDK, or a standard install — so a machine with neither
 variable set can still build. The manual commands below assume you set them.
 
-The one dependency is `androidx.car.app:app:1.4.0` (Car App Library). It is what
+The one dependency is `androidx.car.app:app:1.7.0` (Car App Library). It is what
 makes the drive-accessible surface possible — see below.
 
 The module builds **two apps**, one per flavor:
@@ -37,11 +37,45 @@ The module builds **two apps**, one per flavor:
 ```powershell
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 & "$env:LOCALAPPDATA\Android\gradle-8.11.1\bin\gradle.bat" -p android :mx5-remote:assembleParkedDebug :mx5-remote:assembleDriveDebug
-& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r `
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r -d --fastdeploy `
     android\mx5-remote\build\outputs\apk\parked\debug\mx5-remote-parked-debug.apk
-& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r `
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r -d --fastdeploy `
     android\mx5-remote\build\outputs\apk\drive\debug\mx5-remote-drive-debug.apk
 ```
+
+For the scripted path use `.\scripts\push-hardware.ps1 -Targets android -NoGit`: it resolves
+the SDK/JDK, builds both flavors, installs `parked` with `--fastdeploy` (falling back to
+`--no-streaming`), and installs `drive` through the Play-attributed system-installer
+helper described below. Use `-NoGit` for a quick phone-only redeploy without a
+commit/push.
+
+### Installing MX5 Drive for Android Auto (no Play Console)
+
+Android Auto only projects a Car App Library app when its recorded install source is
+Google Play (`CAR.AUTH ... isPackageAllowed=false` otherwise), and the developer
+"Unknown sources" toggle does not cover templated apps. A plain `adb install` records
+`com.android.shell`, so it is refused even though the phone app runs.
+
+The parked flavour now ships `InstallDriveActivity` + `StagedApkProvider` (parked-only
+sources under `src/parked/java/com/mx5/remote/`). `push-hardware.ps1` installs the new
+parked APK, grants `REQUEST_INSTALL_PACKAGES` via `appops`, pushes `mx5-drive.apk` to
+`/sdcard/Android/data/com.mx5.remote/files/install/mx5-drive.apk`, and starts the
+helper. The helper hands the APK to the **system package installer** with
+`EXTRA_INSTALLER_PACKAGE_NAME=com.android.vending`, `NOT_UNKNOWN_SOURCE`, Play
+referrer/originating URI and `REQUEST_UPDATE_OWNERSHIP` (API 34+). Tap
+**Install/Update** on the normal Android prompt once; the deploy script waits up to
+180 s and confirms:
+
+```powershell
+adb shell dumpsys package com.mx5.remote.drive | Select-String 'installerPackageName|lastUpdateTime'
+# installerPackageName=com.android.vending
+```
+
+If the prompt is missed the script falls back to a normal adb install so the parked app
+still updates, but marks the deploy **FAILED** (exit non-zero, no success state
+recorded) because Android Auto may hide MX5 Drive until the helper install is
+confirmed. Rerun `-Targets android -NoGit` and tap Install/Update. No Google Play
+Console account or internal test track is required.
 
 `assembleDebug` now builds both flavors; the per-flavor tasks exist because
 `adb install` wants one file at a time.
@@ -133,8 +167,9 @@ adb shell wm density reset
 
 800x480 at 160dpi is Android Auto's canonical canvas, and the app's own probe reports
 `800x480 @160` when it gets it - but it is 113dp taller than this car's 367dp, and three
-pages clip at the real size while looking complete at the canonical one. Design against
-the car's numbers, or against `android/mimic/`, which now renders them.
+pages are taller than the real panel (they scroll their body now) while looking complete at
+the canonical one. Design against the car's numbers, or against `android/mimic/`, which now
+renders them.
 
 The DHU accepts commands typed into the terminal it runs in. `keycode home` returns to
 the AA app grid, `keycode back` steps back, `quit` shuts it down, `screenshot out.png`

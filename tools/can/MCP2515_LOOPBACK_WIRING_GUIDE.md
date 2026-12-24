@@ -55,7 +55,7 @@ By connecting the two MCP2515 modules directly to each other, you can:
 
 Both modules should already be wired to the Pi as shown in your architecture docs:
 
-**MCP2515 #1 (can0 - HS-CAN):**
+**HS-CAN (can1, spi0.0/CE0):**
 | MCP2515 Pin | Pi Pin | GPIO | Signal |
 |-------------|--------|------|--------|
 | VCC | Pin 2 or 4 | - | 5V or 3.3V (match module) |
@@ -66,7 +66,7 @@ Both modules should already be wired to the Pi as shown in your architecture doc
 | SCK | Pin 23 | GPIO 11 | SPI Clock |
 | INT | Pin 22 | GPIO 25 | Interrupt |
 
-**MCP2515 #2 (can1 - MS-CAN):**
+**MS-CAN (can0, spi0.1/CE1):**
 | MCP2515 Pin | Pi Pin | GPIO | Signal |
 |-------------|--------|------|--------|
 | VCC | Pin 2 or 4 | - | 5V or 3.3V (match module) |
@@ -296,22 +296,23 @@ Test Summary
    - Remove the jumper wires between CAN-H and CAN-L
 
 2. **Connect to vehicle CAN bus**
-   - MCP2515 #1 (can0) → HS-CAN from OBD-II pins 6 (H) and 14 (L)
-   - MCP2515 #2 (can1) → MS-CAN from OBD-II pins 3 (H) and 11 (L)
+   - can1 -> HS-CAN from OBD-II pins 6 (H) and 14 (L)
+   - can0 -> MS-CAN from OBD-II pins 3 (H) and 11 (L)
 
 3. **Disable termination on MCP2515 modules**
    - The vehicle CAN bus already has termination resistors
    - Remove 120Ω jumpers from your MCP2515 modules
    - If you soldered resistors, desolder them
 
-4. **Use LISTEN-ONLY mode**
-   - Your Pi should only listen, not transmit (already configured in `setup_can_bus.sh`)
-   - This prevents interfering with vehicle CAN bus
+4. **Interface modes**
+   - HS-CAN (`can1`) must allow transmit: OBD-II MAF/ambient PIDs are request/response.
+   - MS-CAN (`can0`) stays listen-only.
+   - `pi/mx5-can-setup.sh` configures both correctly; never set both listen-only.
 
 5. **Test with vehicle**
    - Start car
-   - Run: `candump can0` to see HS-CAN traffic (RPM, speed, etc)
-   - Run: `candump can1` to see MS-CAN traffic (steering wheel buttons)
+   - Run: `candump can1` to see HS-CAN traffic (RPM, speed, etc)
+   - Run: `candump can0` to see MS-CAN traffic (steering wheel buttons)
 
 ---
 

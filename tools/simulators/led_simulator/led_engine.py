@@ -179,20 +179,23 @@ def format_ramp(ramp: Sequence[Tuple[int, RGB]]) -> str:
 
 
 def ramp_from_fractions(full_rpm: int,
-                        colors: Sequence[RGB]) -> Tuple[Tuple[int, RGB], ...]:
-    """The ramp `LedScreen.pushRamp()` builds from "Full at" and six swatches.
+                        colors: Sequence[RGB],
+                        start_rpm: int = 0) -> Tuple[Tuple[int, RGB], ...]:
+    """The ramp `LedScreen.pushRamp()` builds from Start RPM, Full at and six colors.
 
-    Mirrors the app exactly, including the rounding to 100 rpm and the floor of 100 rpm
-    on every stop after the first, so what the simulator shows is what the app sends.
+    Mirrors the app: the first stop is the start RPM, the last is the full RPM, and the
+    stops between are placed at STOP_FRACTIONS of that span, rounded to 100 rpm.
     """
     fractions = STOP_FRACTIONS[:len(colors)]
+    span = full_rpm - start_rpm
     stops: List[Tuple[int, RGB]] = []
     for index, color in enumerate(colors):
-        rpm = round(full_rpm * fractions[index] / 100.0) * 100
-        if index == len(colors) - 1:
+        if index == 0:
+            rpm = start_rpm
+        elif index == len(colors) - 1:
             rpm = full_rpm
-        if index > 0 and rpm <= 0:
-            rpm = 100
+        else:
+            rpm = round((start_rpm + span * fractions[index]) / 100.0) * 100
         stops.append((int(rpm), tuple(color)))
     return tuple(stops)
 
@@ -259,22 +262,25 @@ def trunc_div(a: int, b: int) -> int:
     return quotient if (a < 0) == (b < 0) else -quotient
 
 
-def fill_units_q(rpm: int, slots: int, full_rpm: int) -> int:
-    """Fill length in 1/256ths of an LED: 256 at idle, `slots * 256` at full_rpm.
+def fill_units_q(rpm: int, slots: int, full_rpm: int, start_rpm: int = 0) -> int:
+    """Fill length in 1/256ths of an LED: 256 at start_rpm, `slots * 256` at full_rpm.
 
-    Mirrors the firmware's fixed-point `fill_q`, which is what the renderer uses. The
-    fractional part is the dimmed tip LED, so this is the bar's real resolution.
+    Below start_rpm the bar is dark (0). With the default start of 0 this is the original
+    formula: one LED at idle up to every slot at full_rpm. The fractional part is the
+    dimmed tip LED, so this is the bar's real resolution.
     """
-    rpm = min(rpm, full_rpm)
     step = slots - 1 if slots > 1 else 0
-    if not full_rpm:
-        return 256
-    return 256 + (rpm * step * 256) // full_rpm
+    if rpm < start_rpm:
+        return 0
+    rpm = min(rpm, full_rpm)
+    if start_rpm >= full_rpm:
+        return slots * 256
+    return 256 + ((rpm - start_rpm) * step * 256) // (full_rpm - start_rpm)
 
 
-def fill_units(rpm: int, slots: int, full_rpm: int) -> float:
+def fill_units(rpm: int, slots: int, full_rpm: int, start_rpm: int = 0) -> float:
     """The same number as a float, for the readout."""
-    return fill_units_q(rpm, slots, full_rpm) / 256.0
+    return fill_units_q(rpm, slots, full_rpm, start_rpm) / 256.0
 
 
 # -- rendering ----------------------------------------------------------------
@@ -297,16 +303,22 @@ class LedConfig:
     ramp: Tuple[Tuple[int, RGB], ...] = DEFAULT_RAMP
 
     def with_ramp_from_colours(self, colors: Sequence[RGB]) -> "LedConfig":
-        return replace(self, ramp=ramp_from_fractions(self.full_rpm, colors))
+        start = self.ramp[0][0] if self.ramp else 0
+        return replace(self, ramp=ramp_from_fractions(self.full_rpm, colors, start))
 
 
 def render_bar(rpm: int, cfg: LedConfig) -> List[RGB]:
-    """Mirror of `renderBar()`: the flowing color bar."""
-    if rpm > cfg.full_rpm:
+    """Mirror of `renderBar()`: the flowing color bar, dark below the ramp's start RPM."""
+    start_rpm = cfg.ramp[0][0] if cfg.ramp else 0
+    if rpm < start_rpm:
+        return [(0, 0, 0)] * cfg.led_count
+    if start_rpm >= cfg.full_rpm:
+        rpm = start_rpm
+    elif rpm > cfg.full_rpm:
         rpm = cfg.full_rpm
 
     slots = bar_slots(cfg.sequence, cfg.led_count)
-    fill_q = fill_units_q(rpm, slots, cfg.full_rpm)
+    fill_q = fill_units_q(rpm, slots, cfg.full_rpm, start_rpm)
     full = fill_q >> 8
     frac_q = fill_q & 0xFF
     span_q = (fill_q - 256) if fill_q > 256 else 256
@@ -325,9 +337,10 @@ def render_bar(rpm: int, cfg: LedConfig) -> List[RGB]:
         # (uint32_t)rank << 24 / span_q, clamped to 65536 so the tip samples rpm exactly
         p_q = min(65536, (rank << 24) // span_q)
 
-        # Position mode samples each LED's share of the current rpm, so the gradient
-        # flows; wash mode paints the whole bar the color of the present rpm.
-        sample = rpm if cfg.color_mode else (p_q * rpm) >> 16
+        # Position mode samples each LED's share of the current rpm above the start, so
+        # the gradient spans Start -> Full across the lit bar; wash mode paints the whole
+        # bar the color of the present rpm.
+        sample = rpm if cfg.color_mode else start_rpm + ((p_q * (rpm - start_rpm)) >> 16)
         r, g, b = ramp_color_at_rpm(_u16(sample), cfg.ramp)
 
         gain = (level * theme_scale) // 255
@@ -531,7 +544,8 @@ class LedEngine:
         if cfg.shift_rpm != 0 and self.rpm >= cfg.shift_rpm:
             return shift_frame(now_ms, cfg)
 
-        if self.rpm == 0:
+        start_rpm = cfg.ramp[0][0] if cfg.ramp else 0
+        if self.rpm == 0 and start_rpm == 0:
             return idle_frame(cfg.sequence, count)
 
         return render_bar(self.rpm, cfg)
@@ -544,7 +558,9 @@ class LedEngine:
         """The numbers behind the current frame, for the simulator's readouts."""
         cfg = self.cfg
         slots = bar_slots(cfg.sequence, cfg.led_count)
-        fill = fill_units(min(self.rpm, cfg.full_rpm), slots, cfg.full_rpm)
+        start_rpm = cfg.ramp[0][0] if cfg.ramp else 0
+        fill = fill_units(self.rpm, slots, cfg.full_rpm, start_rpm)
+        span = max(1, cfg.full_rpm - start_rpm)
         shifting = cfg.shift_rpm != 0 and self.rpm >= cfg.shift_rpm
         return {
             "rpm": self.rpm,
@@ -552,9 +568,9 @@ class LedEngine:
             "slots": slots,
             "fill": fill,
             "filled_units": int(fill),
-            "fraction_of_full": (min(self.rpm, cfg.full_rpm) / cfg.full_rpm
-                                 if cfg.full_rpm else 0.0),
-            "tip_colour": ramp_color_at_rpm(min(self.rpm, cfg.full_rpm), cfg.ramp),
+            "fraction_of_full": max(0.0, min(1.0, (self.rpm - start_rpm) / span)),
+            "tip_colour": ramp_color_at_rpm(min(max(self.rpm, start_rpm), cfg.full_rpm),
+                                            cfg.ramp),
             "shifting": shifting,
             "sequence": SEQUENCE_NAMES.get(cfg.sequence, "?"),
             "mode": "wash" if cfg.color_mode else "gradient",

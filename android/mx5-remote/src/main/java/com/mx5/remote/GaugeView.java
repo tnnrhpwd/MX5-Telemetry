@@ -120,10 +120,12 @@ public class GaugeView extends View {
 
         box.set(cx - radius, cy - radius, cx + radius, cy + radius);
 
-        // Unfilled dial
+        // Unfilled dial, with rounded ends so the ring reads as a soft instrument track.
+        stroke.setStrokeCap(Paint.Cap.ROUND);
         stroke.setStrokeWidth(thickness);
-        stroke.setColor(trackColor);
+        stroke.setColor(Palette.alpha(trackColor, 0.62f));
         canvas.drawArc(box, START_ANGLE, SWEEP_ANGLE, false, stroke);
+        stroke.setStrokeCap(Paint.Cap.BUTT);
 
         // Graduations, drawn just inside the ring. Major every 1000, minor every 500.
         float tickOuter = radius - thickness / 2f - size * 0.022f;
@@ -143,6 +145,7 @@ public class GaugeView extends View {
         }
 
         // The filled portion, in segments so the color changes at each zone boundary.
+        stroke.setStrokeCap(Paint.Cap.ROUND);
         stroke.setStrokeWidth(thickness);
         float[] bounds = {0f, 2000f, 3000f, 4500f, 5500f, scaleMax};
         int[] colors = {C_IDLE, C_ECO, C_NORMAL, C_SPIRITED, C_HIGH};
@@ -155,6 +158,7 @@ public class GaugeView extends View {
             stroke.setColor(colors[i]);
             canvas.drawArc(box, angleFor(from), angleFor(to) - angleFor(from), false, stroke);
         }
+        stroke.setStrokeCap(Paint.Cap.BUTT);
 
         // Redline, so the limit is readable even with the dial empty.
         stroke.setColor(C_HIGH);

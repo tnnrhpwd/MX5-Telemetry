@@ -1,6 +1,7 @@
 package com.mx5.remote;
 
 import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -63,19 +64,20 @@ public class SystemScreen extends Screen {
         host = h;
         palette = p;
         panel = new Ui.Panel(c, p, "LINK", "System", p.accent);
+        panel.setBodyScrolls(true);
 
         // PI LINK, PI SCREEN and DEMO MODE are only ever filled by the status poll, which
         // needs a live link. Without a seed they render as empty boxes until the first
         // successful connect, which reads as a broken screen rather than a missing link.
-        piState = new Ui.Stat(c, p, "PI LINK", "");
+        piState = new Ui.Stat(c, p, "PI LINK", "").asStatus();
         piState.set("SET UP", p.warn);
-        canState = new Ui.Stat(c, p, "CAN BUS", "");
-        tpmsState = new Ui.Stat(c, p, "TPMS", "");
+        canState = new Ui.Stat(c, p, "CAN BUS", "").asStatus();
+        tpmsState = new Ui.Stat(c, p, "TPMS", "").asStatus();
         panel.body.addView(grid(c, piState, canState, tpmsState));
 
-        piScreen = new Ui.Stat(c, p, "PI SCREEN", "");
+        piScreen = new Ui.Stat(c, p, "PI SCREEN", "").asStatus();
         piScreen.set("waiting");
-        demoState = new Ui.Stat(c, p, "DEMO MODE", "");
+        demoState = new Ui.Stat(c, p, "DEMO MODE", "").asStatus();
         demoState.set("OFF", p.textDim);
         heapState = new Ui.Stat(c, p, "MEMORY", "MB");
         // Local to the phone, so it is known immediately.
@@ -91,7 +93,7 @@ public class SystemScreen extends Screen {
         prev.setOnClickListener(v -> host.stepPiScreen(false));
         TextView next = button(c, p, "\u2193", p.accent);
         next.setOnClickListener(v -> host.stepPiScreen(true));
-        piScreenName = Ui.label(c, 11f, p.textDim);
+        piScreenName = Ui.label(c, Ui.labelSize(c), p.textDim);
         piScreenName.setGravity(Gravity.CENTER);
         piScreenName.setText("Stepping the Pi's own screen");
 
@@ -139,7 +141,7 @@ public class SystemScreen extends Screen {
         // one in use but not the reason a fallback did not happen, which is the thing you
         // actually need when Bluetooth is meant to take over and has not.
         panel.body.addView(section(c, p, "TRANSPORT"));
-        transportList = Ui.label(c, 9f, p.textDim);
+        transportList = Ui.label(c, Ui.labelSize(c), p.textDim);
         transportList.setLineSpacing(0f, 1.35f);
         panel.body.addView(transportList);
 
@@ -169,20 +171,24 @@ public class SystemScreen extends Screen {
     }
 
     private static TextView section(Context c, Palette p, String text) {
-        TextView t = Ui.caps(c, 9f, p.textDim);
+        TextView t = Ui.caps(c, Ui.eyebrow(c), p.primary);
+        t.setLetterSpacing(0.16f);
         t.setText(text);
-        t.setPadding(0, Ui.dp(c, 10), 0, Ui.dp(c, 4));
+        t.setPadding(0, Ui.dp(c, Ui.S5), 0, Ui.dp(c, Ui.S2));
         return t;
     }
 
     private static TextView button(Context c, Palette p, String text, int color) {
-        TextView t = Ui.label(c, 11f, color);
+        TextView t = Ui.label(c, Ui.body(c), color);
+        t.setTypeface(Ui.bold());
         t.setText(text);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(Ui.dp(c, 10), Ui.dp(c, 8), Ui.dp(c, 10), Ui.dp(c, 8));
+        t.setPadding(Ui.dp(c, 12), Ui.dp(c, 11), Ui.dp(c, 12), Ui.dp(c, 11));
         t.setClickable(true);
         t.setFocusable(true);
-        t.setBackground(Ui.rounded(c, Palette.alpha(color, 0.18f), 8f));
+        GradientDrawable d = Ui.rounded(c, Palette.alpha(color, p.dark ? 0.18f : 0.12f), 99f);
+        d.setStroke(Math.max(1, Ui.dp(c, 1)), Palette.alpha(color, 0.45f));
+        t.setBackground(d);
         return t;
     }
 
@@ -192,10 +198,10 @@ public class SystemScreen extends Screen {
         e.setText(value);
         e.setHintTextColor(p.textDim);
         e.setTextColor(p.text);
-        e.setTextSize(11f);
+        e.setTextSize(Ui.body(c));
         e.setSingleLine(true);
-        e.setBackground(Ui.rounded(c, p.track, 8f));
-        e.setPadding(Ui.dp(c, 8), Ui.dp(c, 7), Ui.dp(c, 8), Ui.dp(c, 7));
+        e.setBackground(Ui.glassCard(c, p, 12f));
+        e.setPadding(Ui.dp(c, Ui.S5), Ui.dp(c, Ui.S4), Ui.dp(c, Ui.S5), Ui.dp(c, Ui.S4));
         if (secret) {
             e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         }

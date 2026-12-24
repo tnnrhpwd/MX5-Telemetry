@@ -1,89 +1,27 @@
 #!/bin/bash
 # =============================================================================
-# Enable Listen-Only Mode for Production
+# RETIRED: "Enable Listen-Only Mode for Production"
 # =============================================================================
-# This script configures both CAN interfaces for listen-only mode.
-# This prevents the Pi from transmitting any data to the car's CAN bus.
+# This script used to overwrite /usr/local/bin/mx5-can-setup.sh with a version
+# that put BOTH interfaces in listen-only mode (and used the old can0=HS
+# mapping). That silently broke OBD-II MAF/ambient polling: the Pi must transmit
+# 0x7DF on HS-CAN for those PIDs to answer.
 #
-# Run with: sudo bash enable_listen_only.sh
+# It is kept only so old notes fail safely instead of breaking the car.
+# The canonical setup is pi/mx5-can-setup.sh, installed by deploy_remote.sh:
+#   HS-CAN (can1): 500 kbps, listen-only OFF
+#   MS-CAN (can0): 125 kbps, listen-only ON
 # =============================================================================
 
-set -e
+set -u
 
-echo "=============================================="
-echo "Configuring CAN Interfaces for Listen-Only"
-echo "=============================================="
-
-# Check if running as root
-if [ "$EUID" -ne 0 ]; then
-    echo "ERROR: Please run as root (sudo bash enable_listen_only.sh)"
-    exit 1
-fi
-
-# Update the mx5-can-setup.sh script
-CAN_SCRIPT="/usr/local/bin/mx5-can-setup.sh"
-
-if [ ! -f "$CAN_SCRIPT" ]; then
-    echo "ERROR: $CAN_SCRIPT not found"
-    echo "Run setup_can_bus.sh first to create the CAN setup script"
-    exit 1
-fi
-
-# Backup existing script
-BACKUP_FILE="${CAN_SCRIPT}.backup.$(date +%Y%m%d_%H%M%S)"
-cp "$CAN_SCRIPT" "$BACKUP_FILE"
-echo "✓ Backed up existing script to $BACKUP_FILE"
-
-# Create new script with listen-only mode
-cat > "$CAN_SCRIPT" << 'EOF'
-#!/bin/bash
-# MX5 Telemetry - Bring up CAN interfaces in LISTEN-ONLY mode
-# Called by systemd service on boot
-
-# Wait for interfaces to be ready
-sleep 2
-
-# Bring up HS-CAN (500kbps) - Engine data, RPM, Speed
-# LISTEN-ONLY mode for production (no transmission to car CAN bus)
-if ip link show can0 > /dev/null 2>&1; then
-    ip link set can0 down 2>/dev/null || true
-    ip link set can0 up type can bitrate 500000 listen-only on
-    echo "can0 (HS-CAN) up at 500kbps (listen-only)"
-else
-    echo "can0 not found - check MCP2515 wiring"
-fi
-
-# Bring up MS-CAN (125kbps) - Steering wheel buttons, body data
-# LISTEN-ONLY mode for production (no transmission to car CAN bus)
-if ip link show can1 > /dev/null 2>&1; then
-    ip link set can1 down 2>/dev/null || true
-    ip link set can1 up type can bitrate 125000 listen-only on
-    echo "can1 (MS-CAN) up at 125kbps (listen-only)"
-else
-    echo "can1 not found - check MCP2515 wiring"
-fi
-EOF
-
-chmod +x "$CAN_SCRIPT"
-echo "✓ Updated $CAN_SCRIPT with listen-only mode"
-
-# Restart the CAN service to apply changes
+echo "ERROR: enable_listen_only.sh is retired."
 echo ""
-echo "Restarting mx5-can service..."
-systemctl daemon-reload
-systemctl restart mx5-can.service
-
+echo "Production needs HS-CAN (can1) transmit enabled for OBD-II requests; only MS-CAN"
+echo "(can0) is listen-only. This script no longer edits the CAN setup."
 echo ""
-echo "=============================================="
-echo "Configuration Complete!"
-echo "=============================================="
-echo ""
-echo "✓ Both CAN interfaces now in LISTEN-ONLY mode"
-echo "✓ Pi will NOT transmit to car CAN bus"
-echo ""
-echo "Verify configuration:"
-echo "  ip -details link show can0"
-echo "  ip -details link show can1"
-echo ""
-echo "Check for 'LISTEN-ONLY' flag in output"
-echo ""
+echo "Install the canonical configuration with one of:"
+echo "  sudo bash pi/setup_can_bus.sh           # first-time setup on the Pi"
+echo "  sudo /usr/local/bin/mx5-can-setup.sh    # re-apply current config on the Pi"
+echo "  .\\scripts\\push-hardware.ps1 -Targets pi  # deploy from the PC"
+exit 1

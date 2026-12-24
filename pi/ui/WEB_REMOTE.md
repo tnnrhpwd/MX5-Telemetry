@@ -17,12 +17,15 @@ Mobile web interface for controlling the MX5 Telemetry display system when parke
 
 ## Features
 
+- **Live telemetry pages** - Clicking Overview, RPM, TPMS, Engine, G-Force, Diagnostics,
+  System or Settings changes the Pi screen *and* renders that page's live readings
+  (from `/api/telemetry`, refreshed once a second)
 - **Screen Navigation** - Switch between all 8 display screens
 - **Settings Control** - Toggle demo mode and adjust preferences
 - **Real-time Sync** - WebSocket updates show current screen instantly
 - **Mobile-Optimized** - Touch-friendly UI designed for phones
-- **Zero Configuration** - Just open URL in browser
-- **Secure** - Only accessible on local network (your hotspot)
+- **Secure** - Token-protected and LAN-only when `MX5_WEB_TOKEN` is set (loopback only
+  without it)
 
 ## Setup
 
@@ -271,12 +274,18 @@ Your phone's WiFi radio can only do ONE thing at a time. You must choose:
 ### REST Endpoints
 
 ```
-GET  /api/status              - Get current screen and settings
+GET  /api/status              - Current screen, sleep/demo flags and settings
+GET  /api/telemetry           - Full live telemetry snapshot
 POST /api/screen/<0-7>        - Change to specific screen
 POST /api/screen/next         - Next screen
 POST /api/screen/prev         - Previous screen
-POST /api/settings/demo       - Toggle demo mode
+POST /api/settings/update     - Update one setting {"name": ..., "value": ...}
+POST /api/led/command         - LED bench command (SELFTEST/IDENTIFY/DEMO:rpm)
+POST /api/mpg/reset           - Clear stored MPG/range totals
+POST /api/calibrate_imu       - Calibrate ESP32 IMU
 POST /api/wake                - Wake display from sleep
+GET  /api/roof/status         - Roof controller status
+POST /api/roof/{speed,auto,mode,connect,disconnect}
 ```
 
 ### WebSocket Events
@@ -303,11 +312,15 @@ socket.on('setting_changed', (data) => {
 
 ## Security Note
 
-The web server is **not password protected** and listens on all interfaces (`0.0.0.0`). This is intentional for ease of use, as it's only accessible on your local network (hotspot). If you need additional security:
+The server is **fail-closed**: without `MX5_WEB_TOKEN` it binds to loopback only
+(`127.0.0.1`). Set `MX5_WEB_TOKEN` to a secret before it will listen on `0.0.0.0` for a
+phone on the same network; open the page once with `?token=<secret>` and the page stores
+it in `localStorage` and removes it from the address bar. Requests must present the token
+as `Authorization: Bearer <secret>`, `X-Auth-Token`, a `token` query parameter, or a JSON
+`token` field.
 
-1. Only enable hotspot when using the remote
-2. Use a strong hotspot password
-3. Or modify `web_server.py` to add authentication
+`MX5_WEB_HOST` overrides the bind address; `MX5_WEB_PORT` overrides the default port
+5000 (useful when another local service already holds 5000).
 
 ## Performance
 
@@ -319,9 +332,9 @@ The web server is **not password protected** and listens on all interfaces (`0.0
 ## Future Enhancements
 
 Potential additions:
-- [ ] Live telemetry readout on web UI
-- [ ] TPMS pressure display
-- [ ] Settings adjustment sliders
-- [ ] Dark/light theme toggle
+- [x] Live telemetry readout on web UI (all 8 pages)
+- [x] TPMS pressure display
+- [x] Settings adjustment sliders
+- [x] Dark/light theme toggle
 - [ ] Multiple device support
 - [ ] Touch gestures for swipe navigation

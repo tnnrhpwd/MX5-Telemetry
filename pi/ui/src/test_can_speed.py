@@ -99,15 +99,16 @@ def test_twos_complement_reverse_is_negative():
     assert CANParser.parse_speed(frame_201(0xFFFF)) == -1      # -0.01 -> floor -1
 
 
-def test_impossible_values_are_discarded():
-    # Blanked field: under the bias this is -100 km/h, which used to fake a
-    # reverse every time the PCM had no wheel speed yet.
-    assert CANParser.parse_speed(frame_201(0x0000)) == 0
-    assert CANParser.parse_speed(frame_201(0x0001)) == 0       # -99.99 km/h
-    # Bus noise: 0x8000 and up decode to -327 and -228 km/h once the sign is
-    # honoured, which no MX-5 can do.
-    assert CANParser.parse_speed(frame_201(0x8000)) == 0       # -327.68 signed
-    assert CANParser.parse_speed(frame_201(0xA6F6)) == 0       # -227.94 signed
+def test_negative_readings_never_lose_the_reverse_sign():
+    # Below the 100 km/h zero point the speed is negative. A blanked/clamped field
+    # decodes far below zero, and a signed negative does too: the magnitude is
+    # clamped, but the sign is the only reverse signal this car has, so it is kept.
+    assert CANParser.parse_speed(frame_201(0x0000)) == -1       # -100 km/h -> clamped
+    assert CANParser.parse_speed(frame_201(0x0001)) == -1       # -99.99 km/h -> clamped
+    assert CANParser.parse_speed(frame_201(0x8000)) == -1       # -327.68 signed -> clamped
+    assert CANParser.parse_speed(frame_201(0xA6F6)) == -1       # -227.94 signed -> clamped
+    # A forward reading still has to be physically possible.
+    assert CANParser.parse_speed(frame_201(0x7FFF)) == 227
 
 
 def test_reverse_direction_reaches_the_gear_estimator():
@@ -119,17 +120,11 @@ def test_reverse_direction_reaches_the_gear_estimator():
     assert confidence == 1.0
 
 
-def test_a_negative_speed_is_reverse_even_if_neutral_is_reported():
-    """The sign is proof, and the neutral bit may not override it.
-
-    The 0x201 speed field is `(speed + 100 km/h)`, so forward can never fall below the
-    zero point - a negative after the offset means the car is rolling backwards, whatever
-    the range frame says. Letting an unproven neutral bit veto that is how "R" became
-    "N"/"1" for a year.
-    """
+def test_negative_speed_means_reverse_only_while_in_gear():
+    """Reverse is negative speed while in gear; rolling backwards in N is neutral."""
     est = GearEstimator()
     assert est.estimate_gear(-2.0, 900, False)[0] == -1
-    assert est.estimate_gear(-2.0, 900, True)[0] == -1
+    assert est.estimate_gear(-2.0, 900, True)[0] == 0
 
 
 # -- wire format ------------------------------------------------------------
@@ -207,10 +202,10 @@ def test_the_range_frame_alone_does_not_clear_reverse():
     while the ESP kept showing R: the phone reads the flag, the ESP also reads
     `gear == -1`. Only the engine frame's estimator may change the answer.
 
-    What 0x231 *does* own is the neutral bit, and neutral is the veto on reverse
-    (see `test_reverse_needs_a_negative_speed_and_no_neutral_report`), so the next
-    engine frame is allowed to answer N. That is the owner's rule, not a second
-    writer arriving at its own rate.
+    What 0x231 *does* own is the neutral bit, and negative speed in neutral is not reverse
+    (see `test_negative_speed_means_reverse_only_while_in_gear`), so the next engine frame
+    is allowed to answer N. That is the owner's rule, not a second writer arriving at its
+    own rate.
     """
     t = FakeTelemetry(speed_kmh=-3, gear=-1, is_in_reverse=True, is_in_neutral=False)
     h = make_handler()
@@ -225,11 +220,10 @@ def test_the_range_frame_alone_does_not_clear_reverse():
     assert t.is_in_reverse is True, "but 0x231 must not be allowed to clear reverse itself"
     assert t.gear == -1
 
-    # Nor may it clear it indirectly on the next engine frame: the sign of the speed is
-    # proof that the car is rolling backwards, and neutral cannot outvote it.
+    # On the next engine frame the neutral bit wins: negative speed in N is not reverse.
     h._update_gear_estimation()
-    assert t.is_in_reverse is True
-    assert t.gear == -1
+    assert t.is_in_reverse is False
+    assert t.gear == 0
 
 
 # -- transmission range / the discrete reverse path -------------------------
@@ -279,11 +273,53 @@ def test_a_configured_range_code_drives_reverse_without_a_speed_sign():
         CANParser.REVERSE_RANGE_CODES = saved
 
 
+def test_legacy_throttle_reads_byte_7_of_0x200():
+    """S1's 0x200 map puts throttle valve position in byte 7, not byte 4."""
+    data = bytes([0, 0, 0, 0, 0, 0, 0, 0x80])
+    assert CANParser.parse_throttle(data) == int(0x80 * 100 / 255)
+    assert CANParser.parse_throttle(bytes([0, 0, 0, 0, 0xFF, 0, 0, 0])) == 0
+    assert CANParser.parse_throttle(bytes([0] * 7)) == 0
+
+
+def test_wheel_speeds_remove_the_same_offset_as_vehicle_speed():
+    """0x4B0 uses the 0x201 0.01 km/h field with the same +100 km/h offset."""
+    data = bytes([0x27, 0x10,   # FL: 10000 -> 0 km/h
+                  0x4E, 0x20,   # FR: 20000 -> 100 km/h
+                  0x3A, 0x98,   # RL: 15000 -> 50 km/h
+                  0x30, 0xD4])  # RR: 12500 -> 25 km/h
+    assert CANParser.parse_wheel_speeds(data) == (0.0, 100.0, 50.0, 25.0)
+    assert CANParser.parse_wheel_speeds(b'\x00' * 7) == (0, 0, 0, 0)
+
+
 def test_the_raw_speed_field_is_recorded():
     """The raw value is what settles ISSUE-14, so it has to reach the JSON."""
     assert CANParser.parse_speed_raw(frame_201(0x2710)) == 0x2710
     assert CANParser.parse_speed_raw(frame_201(0x251C)) == 0x251C
     assert CANParser.parse_speed_raw(b'\x00' * 4) is None
+
+
+def test_brake_pressure_uses_the_dsc_0x085_decode():
+    # 0x085 bytes 0-1: 102 is released, each count above is 0.2 %.
+    assert CANParser.parse_brake_percent(bytes([0x00, 0x66, 0x00, 0, 0, 0, 0, 0])) == 0.0
+    assert CANParser.parse_brake_percent(bytes([0x00, 0x00, 0x00, 0, 0, 0, 0, 0])) == 0.0  # 99 -> clamped
+    assert CANParser.parse_brake_percent(bytes([0x01, 0x2E, 0x00, 0, 0, 0, 0, 0])) == 40.0  # 302
+    assert CANParser.parse_brake_percent(bytes([0xFF, 0xFF, 0x00, 0, 0, 0, 0, 0])) == 100.0
+    assert CANParser.parse_brake_switch(bytes([0, 0, 0x01, 0, 0, 0, 0, 0])) is True
+    assert CANParser.parse_brake_switch(bytes([0, 0, 0x00, 0, 0, 0, 0, 0])) is False
+
+
+def test_intake_and_ambient_temperatures_use_documented_sources():
+    # 0x240 byte 4 is intake air, raw - 40 = °C -> 68 °F at raw 60.
+    assert CANParser.parse_intake_temp_240(bytes([0, 0, 0, 0, 60, 0, 0, 0])) == 68
+    assert CANParser.parse_intake_temp_240(bytes([0, 0, 0, 0])) is None
+    # OBD-II PID 0x46 response: [len, 0x41, PID, A]; A - 40 = °C -> 68 °F at A 60.
+    assert CANParser.parse_ambient_temp_obd(bytes([0x03, 0x41, 0x46, 60, 0, 0, 0, 0])) == 68
+    assert CANParser.parse_ambient_temp_obd(bytes([0x03, 0x41, 0x0F, 60, 0, 0, 0, 0])) is None
+
+
+def test_steering_angle_uses_dsc_0x081_signed_bytes_2_and_3():
+    assert CANParser.parse_steering_angle(bytes([0, 0, 0x00, 0x64])) == 100.0
+    assert CANParser.parse_steering_angle(bytes([0, 0, 0xFF, 0x9C])) == -100.0
 
 
 # -- runner -----------------------------------------------------------------

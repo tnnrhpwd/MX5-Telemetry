@@ -3,6 +3,7 @@ package com.mx5.remote;
 import android.content.Context;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -94,10 +95,14 @@ public class DiagnosticsScreen extends Screen {
         panel.setAccent(issues == 0 ? palette.good : palette.warn);
     }
 
-    /** A single warning lamp: reads as a quiet tile until it is actually on. */
+    /**
+     * A single warning lamp. The lamp name is the primary thing to read; the state is a
+     * small quiet pill (OK) that only becomes loud when the lamp is actually on.
+     */
     static class Lamp extends LinearLayout {
 
         private final TextView state;
+        private final View dot;
         private final Context ctx;
         private final Palette palette;
 
@@ -105,32 +110,53 @@ public class DiagnosticsScreen extends Screen {
             super(c);
             ctx = c;
             palette = p;
-            setOrientation(VERTICAL);
-            setGravity(Gravity.CENTER);
-            setPadding(Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6));
+            boolean phone = Screen.isNarrow(c);
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(Ui.dp(c, phone ? 14 : 9), Ui.dp(c, phone ? 10 : 6),
+                    Ui.dp(c, phone ? 12 : 8), Ui.dp(c, phone ? 10 : 6));
 
-            TextView label = Ui.caps(c, 8f, p.textDim);
+            dot = new View(c);
+            int dotSize = Ui.dp(c, phone ? 10 : 8);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dotSize, dotSize);
+            dlp.rightMargin = Ui.dp(c, phone ? 11 : 7);
+            addView(dot, dlp);
+
+            LinearLayout texts = Ui.column(c);
+            TextView label = Ui.label(c, phone ? 14f : 10.5f, p.text);
+            label.setTypeface(Ui.bold());
             label.setText(name);
-            label.setGravity(Gravity.CENTER);
+            label.setLetterSpacing(0.03f);
+            label.setSingleLine(true);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            texts.addView(label);
 
-            state = Ui.label(c, 13f, p.textDim);
-            state.setTypeface(Ui.bold());
-            state.setGravity(Gravity.CENTER);
-
-            addView(label);
-            addView(state);
+            state = Ui.caps(c, Ui.eyebrow(c), p.textDim);
+            state.setTextSize(Ui.eyebrow(c));
+            state.setLetterSpacing(0.12f);
+            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sp.topMargin = Ui.dp(c, 3);
+            texts.addView(state, sp);
+            addView(texts, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             set(false);
         }
 
         void set(boolean bad) {
             state.setText(bad ? "ON" : "OK");
-            state.setTextColor(bad ? palette.bad : palette.good);
-            // Idle lamps use the shared tile color, not a hand-picked near-duplicate of
-            // the panel: the previous 0xFF232324 sat one shade off panel's 0xFF212124, so
-            // nine perfectly good tiles were invisible and the grid read as loose text.
-            setBackground(Ui.rounded(ctx, bad
-                    ? Palette.alpha(palette.bad, palette.dark ? 0.22f : 0.14f)
-                    : palette.tile, 9f));
+            int quiet = Palette.mix(palette.good, palette.textDim, palette.dark ? 0.35f : 0.25f);
+            state.setTextColor(bad ? palette.bad : quiet);
+            state.setTypeface(bad ? Ui.bold() : null);
+            dot.setBackground(Ui.rounded(ctx, bad ? palette.bad : quiet, 99f));
+            if (bad) {
+                android.graphics.drawable.GradientDrawable d = Ui.rounded(ctx,
+                        Palette.alpha(palette.bad, palette.dark ? 0.24f : 0.14f), 14f);
+                d.setStroke(Math.max(1, Ui.dp(ctx, 1)), Palette.alpha(palette.bad, 0.55f));
+                setBackground(d);
+            } else {
+                setBackground(Ui.glassCard(ctx, palette, 14f));
+            }
         }
     }
 }

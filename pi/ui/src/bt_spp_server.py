@@ -351,8 +351,14 @@ class SppServer:
 
     def _accept_loop(self):
         while not self._stop.is_set():
+            # Take a local reference: stop() closes the listener and clears the field
+            # from another thread, and calling accept() on None would raise AttributeError
+            # and kill this thread instead of exiting cleanly.
+            listener = self._listener
+            if listener is None:
+                break
             try:
-                conn, peer = self._listener.accept()
+                conn, peer = listener.accept()
             except OSError as e:
                 if self._stop.is_set():
                     break

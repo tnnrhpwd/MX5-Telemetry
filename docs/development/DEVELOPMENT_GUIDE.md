@@ -134,13 +134,14 @@ pio device monitor -b 115200 -p /dev/ttyACM0
 ip link show can0
 ip link show can1
 
-# Bring up interfaces
-sudo ip link set can0 up type can bitrate 500000
-sudo ip link set can1 up type can bitrate 125000
+# Bring up interfaces (HS-CAN is can1, MS-CAN is can0)
+# HS-CAN needs transmit enabled for OBD-II MAF/ambient requests.
+sudo ip link set can1 down; sudo ip link set can1 type can bitrate 500000 listen-only off; sudo ip link set can1 up
+sudo ip link set can0 down; sudo ip link set can0 type can bitrate 125000 listen-only on; sudo ip link set can0 up
 
 # Monitor CAN traffic
-candump can0  # HS-CAN (should show frequent messages)
-candump can1  # MS-CAN (shows steering wheel buttons)
+candump can1  # HS-CAN (should show frequent messages)
+candump can0  # MS-CAN (shows steering wheel buttons)
 ```
 
 **Common Causes:**
@@ -170,7 +171,7 @@ cat /dev/ttyACM0
 ```
 
 **Common Causes:**
-- Wrong baud rate (ESP32: 115200, Arduino: 9600)
+- Wrong baud rate (ESP32: 115200, Arduino: 115200; the old 9600 setting overflowed the Nano UART)
 - TX/RX swapped
 - Ground not connected
 - EMI interference (long wires)
@@ -179,8 +180,7 @@ cat /dev/ttyACM0
 
 **Symptoms:**
 - Blank screen on ESP32
-- No HDMI output from Pi
-- Display frozen
+- Pi display frozen (HDMI output route is retired; use web remote / Android app)
 
 **Debug:**
 ```bash
@@ -403,7 +403,7 @@ python3 tools/test_integration.py
 
 - [ARCHITECTURE.md](../ARCHITECTURE.md) - System architecture
 - [DEPLOYMENT_GUIDE.md](../DEPLOYMENT_GUIDE.md) - Troubleshooting guide
-- [setup/PLATFORMIO_GUIDE.md](../setup/PLATFORMIO_GUIDE.md) - Build environment
+- [DEPLOYMENT_GUIDE.md](../DEPLOYMENT_GUIDE.md) - Build environment and flashing
 
 ---
 
