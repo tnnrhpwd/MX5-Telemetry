@@ -59,6 +59,8 @@ void LCD_DrawThickArc(uint16_t x, uint16_t y, uint16_t r, uint16_t thickness,
 
 // Image drawing (RGB565 big-endian-swapped data, exactly like the converter)
 void LCD_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t* data);
+void LCD_DrawImageRegion(uint16_t dst_x, uint16_t dst_y, uint16_t w, uint16_t h,
+                         const uint16_t* data, uint16_t src_w, uint16_t src_x, uint16_t src_y);
 void LCD_DrawImageWithAlpha(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                             const uint16_t* rgb_data, const uint8_t* alpha_data,
                             uint16_t bg_color);

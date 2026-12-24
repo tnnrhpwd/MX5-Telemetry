@@ -472,12 +472,13 @@ mode, and the ESP and phone agree.
 
 ## ISSUE-07 — Startup animation is plain
 
-**Status:** 🟢 **Rebuilt (2026-10-30), framebuffer transport fixed (2026-12-24), needs one
-pass on the panel.** The sequence now
+**Status:** 🟢 **Rebuilt (2026-10-30), framebuffer transport fixed and rotating Miata hero
+added (2026-12-24), needs one pass on the panel.** The sequence now
 lives in the shared UI core (`ui_startupFrame()` in `ui_core.cpp`) instead of `main.cpp`,
 so the native simulator plays the exact code the panel runs — every frame below was
-rendered by that simulator, not re-created in Python. It is 22 s long and still only
-runs before the Pi link exists.
+rendered by that simulator, not re-created in Python. It is 22 s long and runs while the
+Pi link is coming up; the firmware drives it non-blocking from `loop()`, so it yields to live
+telemetry the moment data arrives.
 
 Nine beats, all timed from one clock, paced to fill 22 s — most of the 30 s wait. The beats
 **overlap** on purpose: each one starts before the last has finished, so there is no frame
@@ -490,14 +491,15 @@ where the screen is just sitting there waiting for the next thing.
 | 6 – 8.4 s | **Vortex.** The stream loses its outward speed and settles into an orbit at r=112…182, picking up spin. |
 | 8.4 – 10.3 s | **Implosion.** The orbit collapses into the core, timed to land exactly on the flash. |
 | 9.9 – 11.5 s | **Impact.** A bright core disc plus three dotted shockwave rings running out through the bezel. |
+| 1.0 – 1.9 s | **Miata reveal.** A circular portal opens from the core and the spinning blue Miata emerges. |
+| 1.0 – 17 s | **Miata turntable.** 32 indexed sprite frames spin at 16 fps through eight full revolutions while the particles stream, orbit and implode around it. |
 | 10.4 – 16.4 s | **Self-test sweep.** Starts *at* the flash, so the blast writes the gauge: the 36-dot tach ring lights round the dial with an oversized leading blob. |
-| 10.6 – 11.8 s | **Emblem.** The Mazda disc scales in out of the flash (24 → 200 px), *inside* the sweeping ring. |
 | 16.35 – 17 s | **Lock pulse.** A bright wave leaves the now-full ring outward. |
 | 17 – 19 s | **Settle.** The lit dots cool back to unlit from the redline end. |
 | 18.4 – 22 s | **Wordmark.** The accent rule grows out from the centre, then `MX5 TELEMETRY` and a big cyan `READY`. |
 
-The first 17 s is a *film*: the particles, the flash, the waves, the sweeping ring, the badge
-and the lock pulse are all a closed form of `(time, index)`, and every frame repaints the
+The first 17 s is a *film*: the particles, the flash, the waves, the sweeping ring, the Miata
+turntable and the lock pulse are all driven from `(time, index)`, and every frame repaints the
 backdrop and the whole effect — 25 fps while particles are on screen, 20 fps once only the
 sweep and lock pulse are moving. The settle and wordmark that follow are incremental deltas. The whole
 sequence is deterministic (no `rand()`), so the panel and the simulator's stills agree.
@@ -508,6 +510,15 @@ colours (`accent` and `purple`, blended at runtime in `mix565`), so crimson igni
 emerald green, cyberpunk yellow — while the tach ring keeps the semantic blue→red RPM ramp,
 because that ramp means RPM and must not change with a theme. `esp32_ui_simulator.exe
 --themes` renders all twelve schemes, dark and light, for checking.
+
+The car is `display/include/miata_startup_sprites.h`: 32 frames of 264×128 indexed pixels with
+transparent pixels skipped as horizontal spans (~0.55 MB in flash, 16 KB of per-frame palettes).
+The firmware decodes a frame straight into the PSRAM framebuffer each film frame; it never loads
+a 3D model. Regenerate it with `tools/display/render_miata_startup.py` (Blender, transparent
+400×260 turntable from the Miata `.blend`) followed by
+`tools/display/build_miata_sprites.py` (Pillow crop/pack). The `.blend` was saved with the glass,
+lamps, badges and front wheels hidden; the render script explicitly unhides those so the tires
+and lights are present in every frame.
 
 ### What was wrong with the first pass
 
@@ -545,14 +556,15 @@ are the wait:
 | Element | Motion |
 |---------|--------|
 | Ring, r=150 | dots fill one at a time over the remaining 8 s **and** a comet laps the dial every 3.4 s, brightening the three dots it passes |
-| Emblem | the disc breathes between 196 and 204 px on a 2.6 s sine — 200 at the hand-off, so there is no size step |
+| Miata | holds the front 3/4 hero pose the spin lands on, with a soft halo breathing on a 2.6 s sine so the hand-off from the intro has no pose step |
 | Caption | the rotating message takes the exact slot and type size `READY` had, so the hand-off from the intro is a word swap (every 4 s: Rocket boosters…, Flux capacitor…, Hamster wheels…) |
 | Timer | `30 SEC → 0 SEC`, measured from power-on, so it includes the intro |
 
 The frame is derived from the elapsed clock alone, so it is idempotent: repainting it leaves
 no seam, and the simulator can render any instant of the wait on its own. The firmware drives
-it at 8 fps from `loop()` (the intro runs at 20 fps inside `setup()`); once the first
-telemetry line arrives (or the 30 s runs out) the Overview takes over with one full repaint.
+both the intro and the wait from `loop()` (30 Hz polling; the film paints at 25/20 fps and the
+wait at 10 fps) rather than blocking in `setup()`. Serial and touch stay live throughout, and the
+first telemetry line yields immediately to the Overview with one full repaint.
 
 If the link never arrives, the countdown expiring does **not** show the link-lost screen — the
 Overview's own "no link" state takes the panel (chips and gear `--`, ladder `WAITING`). That
@@ -625,8 +637,8 @@ animation.
 **Where it lives:**
 - [ui_core.cpp](../display/src/ui_core/ui_core.cpp) — `ui_startupFrame()`, the whole
   sequence and its geometry, plus `ui_linkLostActive()` / `ui_linkLostFrame()`
-- [main.cpp](../display/src/main.cpp) — `playStartupAnimation()`: paces the real clock
-  against it; the stale watchdog and the link-lost takeover in `loop()`
+- [main.cpp](../display/src/main.cpp) — `loop()` paces `ui_startupFrame()` against the real
+  clock while servicing serial/touch; the stale watchdog and link-lost takeover live here too
 - [ui_core.cpp](../display/src/ui_core/ui_core.cpp) — the boot countdown / loading-message
   state that follows the logo
 - [native_main.cpp](../tools/simulators/native/native_main.cpp) — plays it on launch,

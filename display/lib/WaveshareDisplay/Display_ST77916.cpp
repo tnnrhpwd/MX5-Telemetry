@@ -1362,6 +1362,21 @@ void LCD_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_
     }
 }
 
+void LCD_DrawImageRegion(uint16_t dst_x, uint16_t dst_y, uint16_t w, uint16_t h,
+                         const uint16_t* data, uint16_t src_w, uint16_t src_x, uint16_t src_y) {
+    if (panel_handle == NULL || data == NULL || w == 0 || h == 0) return;
+    if (dst_x >= LCD_WIDTH || dst_y >= LCD_HEIGHT) return;
+    if (dst_x + w > LCD_WIDTH)  w = LCD_WIDTH - dst_x;
+    if (dst_y + h > LCD_HEIGHT) h = LCD_HEIGHT - dst_y;
+    if (w > LCD_WIDTH) return;
+
+    uint16_t row[LCD_WIDTH];
+    for (uint16_t r = 0; r < h; r++) {
+        memcpy_P(row, data + (size_t)(src_y + r) * src_w + src_x, (size_t)w * sizeof(uint16_t));
+        panel_blit(dst_x, dst_y + r, dst_x + w, dst_y + r + 1, row);
+    }
+}
+
 void LCD_DrawImageWithAlpha(uint16_t x, uint16_t y, uint16_t w, uint16_t h, 
                             const uint16_t* rgb_data, const uint8_t* alpha_data,
                             uint16_t bg_color) {

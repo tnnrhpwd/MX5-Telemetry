@@ -236,42 +236,13 @@ static inline bool serialHasRoom(int bytes) {
 // Boot animation
 // ---------------------------------------------------------------------------
 // The sequence itself lives in ui_core.cpp (ui_startupFrame) so the desktop
-// simulator renders exactly what the panel renders. All this does is hold the
-// real clock against the animation's clock.
+// simulator renders exactly what the panel renders. It is driven from loop()
+// rather than a blocking setup() call so serial, touch and the Pi link stay
+// live throughout the intro: if telemetry arrives early the animation yields
+// straight to the Overview instead of making the car wait out the film.
 //
-// The loop is deliberately non-blocking beyond the frame it is waiting for: it
-// polls millis() instead of sleeping a fixed interval, so a frame that takes
-// longer than its slot (a slow QSPI transfer, a first-touch of the PSRAM
-// buffers) delays the sequence instead of silently stretching it. Nothing here
-// can outlive UI_BOOT_ANIM_MS plus one frame.
-static void playStartupAnimation() {
-    // Compose every frame in memory, then push only the bands that changed.
-    //
-    // Drawing straight to the panel means each particle, ring and emblem row is its
-    // own QSPI transaction - ~500-700 per frame - so the panel shows a half-built
-    // picture for most of the animation. That is the flicker. Composing into the
-    // frame buffer and flushing the dirty 32 KB bands makes a frame land atomically
-    // at the panel's update rate, and falls back to synchronous direct drawing if
-    // PSRAM is unavailable.
-    //
-    // The framebuffer stays enabled after the intro: the boot-wait, link-lost and
-    // screen-transition animations are also full-frame repaints, so they need the
-    // same atomic presentation.
-    const bool framed = LCD_FramebufferEnable();
-    Serial.printf("Boot framebuffer: %s (free PSRAM: %u bytes)\n",
-                  framed ? "on" : "OFF (PSRAM unavailable)", (unsigned)ESP.getFreePsram());
-
-    const unsigned long t0 = millis();
-    for (;;) {
-        unsigned long t = millis() - t0;
-        if (t > UI_BOOT_ANIM_MS) t = UI_BOOT_ANIM_MS;
-        // Only flush when the sequencer actually advanced a frame; the tight loop
-        // otherwise re-sends the same full frame dozens of times a second.
-        if (ui_startupFrame(t)) LCD_Flush();
-        if (t >= UI_BOOT_ANIM_MS) break;
-        delay(1);
-    }
-}
+// Every frame is composed in the PSRAM framebuffer and only the dirty 32 KB
+// bands are flushed. That is what keeps the intro and the Overview flicker-free.
 
 void setup() {
     Serial.begin(115200);
@@ -320,14 +291,18 @@ void setup() {
     // already in the phone's colors (or dark aurora on a first boot).
     loadThemeFromNVS();
 
-    // The countdown starts at power-on, not when the animation ends: the intro is
-    // long enough (UI_BOOT_ANIM_MS) to eat most of it, so the seconds the driver
-    // watches after the hand-off have to be the real ones.
-    bootStartTime = millis();
-    piDataReceived = false;
+    // Enable the framebuffer before the first paint and keep it on for the rest
+    // of the run. The boot intro, boot wait, link-lost screen and transitions are
+    // all full-frame animations; composing them here is what removes the flicker.
+    const bool framed = LCD_FramebufferEnable();
+    Serial.printf("Display framebuffer: %s (free PSRAM: %u bytes)\n",
+                  framed ? "on" : "OFF (PSRAM unavailable)", (unsigned)ESP.getFreePsram());
 
-    playStartupAnimation();
-    
+    // Show a clean backdrop while the remaining peripherals come up. Without this
+    // the panel would show its power-on GRAM contents until the first loop frame.
+    drawBackground();
+    LCD_Flush();
+
     // Initialize telemetry to zeros - will be populated by Pi
     telemetry.rpm = 0;
     telemetry.speed = 0;
@@ -358,10 +333,6 @@ void setup() {
     
     needsRedraw = true;
     needsFullRedraw = true;
-
-    // bootStartTime was stamped before the intro, so the countdown is already
-    // part-spent by the time loop() starts: the wait picks up the real seconds.
-    Serial.println("Setup complete!");
     
     // Initialize BLE TPMS scanner (after display is ready)
     initBLETPMS();
@@ -371,6 +342,16 @@ void setup() {
     
     // Load IMU calibration from NVS
     loadIMUCalibrationFromNVS();
+
+    // Start the intro clock only now that setup is done, so the animation never
+    // freezes on its first frame while BLE/NVS initialise. loop() services serial
+    // and touch every frame, draws the first intro frame immediately and yields to
+    // live Overview data the moment it arrives.
+    bootStartTime = millis();
+    piDataReceived = false;
+    needsRedraw = true;
+    needsFullRedraw = true;
+    Serial.println("Setup complete!");
 }
 
 void loop() {
@@ -398,6 +379,16 @@ void loop() {
     
     // Handle serial commands FIRST - highest priority for Pi sync
     handleSerialCommands();
+    // The first telemetry line must yield the boot screen immediately, even when
+    // it arrived on a single-field line whose handler only flagged a full redraw.
+    static bool lastPiDataForDraw = false;
+    if (piDataReceived != lastPiDataForDraw) {
+        lastPiDataForDraw = piDataReceived;
+        if (piDataReceived) {
+            needsRedraw = true;
+            needsFullRedraw = true;
+        }
+    }
     unsigned long tSerial = millis() - sectionMark;
     sectionMark = millis();
     
@@ -467,15 +458,14 @@ void loop() {
         }
         
         // The boot screen is animated (self-test sweep, breathing emblem, filling
-        // ring, orbiting comet), so it needs frames while the Pi comes up. The
-        // intro runs at 20 fps from setup(); the wait that follows is a full-frame
-        // repaint of the whole screen, so it runs at 8 fps - about a tenth of the
-        // panel's bandwidth. Once telemetry arrives the Overview is event-driven
-        // again.
+        // ring, orbiting comet), so it needs frames while the Pi comes up. Poll
+        // at 30 fps; ui_startupFrame() decides which polled ticks actually paint
+        // (25 fps film, 20 fps sweep) and the wait runs at 10 fps. Once telemetry
+        // arrives the Overview is event-driven again.
         static unsigned long lastBootFrame = 0;
         if (!piDataReceived && currentScreen == SCREEN_OVERVIEW) {
             unsigned long bootElapsed = millis() - bootStartTime;
-            unsigned long frameMs = (bootElapsed < UI_BOOT_ANIM_MS) ? 50 : 125;
+            unsigned long frameMs = (bootElapsed < UI_BOOT_ANIM_MS) ? 33 : 100;
             if (millis() - lastBootFrame >= frameMs) {
                 lastBootFrame = millis();
                 needsRedraw = true;

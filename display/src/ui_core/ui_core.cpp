@@ -14,6 +14,7 @@
 #include "ui_core.h"
 #include "gear_font.h"
 #include "boot_logo.h"
+#include "miata_startup_sprites.h"
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
@@ -284,6 +285,24 @@ void drawBackground() {
         LCD_DrawImage(0, 0, BACKGROUND_DATA_WIDTH, BACKGROUND_DATA_HEIGHT, background_data);
     } else {
         LCD_FillRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, COLOR_BG);
+    }
+}
+
+// Restore a rectangle of the current backdrop. On the dark theme this copies the
+// carbon image underneath rather than clearing to flat COLOR_BG, so overlays and
+// pills can be erased without leaving a dark box on the texture.
+static void drawBackgroundRegion(int x, int y, int w, int h) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > SCREEN_WIDTH)  w = SCREEN_WIDTH - x;
+    if (y + h > SCREEN_HEIGHT) h = SCREEN_HEIGHT - y;
+    if (w <= 0 || h <= 0) return;
+    if (themeDark) {
+        LCD_DrawImageRegion((uint16_t)x, (uint16_t)y, (uint16_t)w, (uint16_t)h,
+                            background_data, BACKGROUND_DATA_WIDTH,
+                            (uint16_t)x, (uint16_t)y);
+    } else {
+        LCD_FillRect((uint16_t)x, (uint16_t)y, (uint16_t)w, (uint16_t)h, COLOR_BG);
     }
 }
 
@@ -576,9 +595,10 @@ void drawTransition() {
 // Startup animation (power-on -> first live frame)
 // ============================================================================
 // This lives in the shared core rather than in main.cpp so the desktop
-// simulator plays exactly the sequence the panel plays. It runs before the Pi
-// link exists, so it is timed from a clock passed in by the caller, never from
-// telemetry.
+// simulator plays exactly the sequence the panel plays. It runs while the Pi
+// link is coming up, so it is timed from a clock passed in by the caller, never
+// from telemetry - and the firmware drives it from loop(), so live telemetry can
+// yield the intro straight to the Overview the moment it arrives.
 //
 // Every element only ever *advances* (dots light, emblem grows, rule widens),
 // so a frame can be seeked: ui_startupFrame(t, true) repaints the state at any
@@ -589,6 +609,10 @@ void drawTransition() {
 // LCD_DrawThickArc - one QSPI transaction per pixel - and cleared the whole
 // panel between every zoom step, which is why the zoom stuttered on the panel
 // even though the pacing said 65 ms.
+//
+// Hero: a 32-frame pre-rendered Miata turntable (miata_startup_sprites.h) spins
+// at the centre while the particle stream orbits around it, then holds its
+// front 3/4 pose for the settle and wait.
 //
 // Geometry: the self-test ring sits at r=150 on the same 135deg..405deg arc as
 // the RPM screen, and its gap is the wedge of the disc where the title goes.
@@ -608,6 +632,13 @@ const int BOOT_RULE_MAX_W = 120;
 
 const int BOOT_PARTICLES  = 120;
 
+// Rotating Miata hero: 32 frames at 16 fps = 8 full revolutions across the
+// 16 s film, landing back on the front 3/4 pose (frame 0) for the settle/wait.
+const int MIATA_SPRITE_X       = (SCREEN_WIDTH - MIATA_SPRITE_WIDTH) / 2;
+const int MIATA_SPRITE_Y       = CENTER_Y - MIATA_SPRITE_HEIGHT / 2;
+const int MIATA_SPRITE_FPS     = 16;
+const int MIATA_REVEAL_MAX_R   = 175;
+
 // Film beats (ms from power-on).
 //
 // The opening is a film, not a sequence of widgets: the particles are a closed
@@ -615,15 +646,15 @@ const int BOOT_PARTICLES  = 120;
 // and the gauge/text beats that follow are incremental deltas.
 const unsigned long BOOT_T_IGNITE_END   = 900;    // core pulse only
 const unsigned long BOOT_T_PARTICLES    = 900;    // stream starts
+const unsigned long BOOT_T_MIATA_START  = 1000;   // Miata spins into the vortex
+const unsigned long BOOT_T_MIATA_SHOW   = 1900;   // circular reveal completes
 const unsigned long BOOT_T_FLASH_START  = 9900;   // implosion glow
 const unsigned long BOOT_T_FLASH_PEAK   = 10300;
 const unsigned long BOOT_T_FLASH_END    = 11500;
-const unsigned long BOOT_T_BADGE_START  = 10600;  // emblem scales in out of the flash
-const unsigned long BOOT_T_BADGE_END    = 11800;
 
 // The blast writes the gauge: the self-test sweep starts *at* the flash peak, so
 // there is no beat where the screen just sits there between the impact and the
-// ring. It runs long (6 s) because it now carries the badge scale-in with it.
+// ring. It runs long (6 s) around the spinning hero.
 const unsigned long BOOT_T_SWEEP_START  = 10400;
 const unsigned long BOOT_T_SWEEP_END    = 16400;
 
@@ -715,6 +746,97 @@ static void bootGlowDisc(int cx, int cy, int radius, float intensity) {
         if (alpha == 0) continue;
         LCD_FillCircleBlend((uint16_t)cx, (uint16_t)cy, (uint16_t)rr, hot, alpha);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Rotating Miata sprite (startup hero)
+// ---------------------------------------------------------------------------
+static uint16_t miata_row_buf[MIATA_SPRITE_WIDTH];
+
+static int miataFrameForTime(unsigned long t) {
+    if (t < BOOT_T_MIATA_START) return 0;
+    // The final film frame lands on the front 3/4 pose so the settle/wait hold
+    // frame 0. The last car frame before that is frame 31, so this is simply the
+    // next step of the loop, not a jump.
+    if (t + 1UL >= BOOT_T_FILM_END) return 0;
+    unsigned long frames = ((t - BOOT_T_MIATA_START) * (unsigned long)MIATA_SPRITE_FPS) / 1000UL;
+    return (int)(frames % MIATA_SPRITE_FRAMES);
+}
+
+// Decode one indexed frame into the framebuffer. clipRadius < 0 means no clip;
+// otherwise only pixels inside a circle centred on the screen are drawn, which
+// gives the car a growing portal reveal without scaling artifacts. Transparent
+// pixels are skipped in the asset, so only horizontal opaque spans are touched.
+static void miataSpriteDraw(int frameIndex, int clipRadius) {
+    if (frameIndex < 0 || frameIndex >= MIATA_SPRITE_FRAMES) frameIndex = 0;
+    const MiataSpriteFrame& f = miata_sprite_frames[frameIndex];
+    const uint16_t* palette = miata_sprite_palette + f.palette_offset;
+    uint32_t sp = f.span_offset;
+    uint32_t px = f.pixel_offset;
+
+    for (int row = 0; row < MIATA_SPRITE_HEIGHT; row++) {
+        const int sy = MIATA_SPRITE_Y + row;
+        int clipX0 = MIATA_SPRITE_X;
+        int clipX1 = MIATA_SPRITE_X + MIATA_SPRITE_WIDTH;
+        bool rowVisible = true;
+        if (clipRadius >= 0) {
+            int dy = sy - CENTER_Y;
+            if (dy <= -clipRadius || dy >= clipRadius) {
+                rowVisible = false;
+            } else {
+                int half = (int)sqrtf((float)(clipRadius * clipRadius - dy * dy));
+                if (CENTER_X - half > clipX0) clipX0 = CENTER_X - half;
+                if (CENTER_X + half < clipX1) clipX1 = CENTER_X + half;
+                if (clipX1 <= clipX0) rowVisible = false;
+            }
+        }
+        if (!rowVisible) {
+            for (;;) {
+                uint16_t x0 = miata_sprite_spans[sp++];
+                if (x0 == 0xFFFF) break;
+                uint16_t len = miata_sprite_spans[sp++];
+                px += len;
+            }
+            continue;
+        }
+        for (;;) {
+            uint16_t x0 = miata_sprite_spans[sp++];
+            if (x0 == 0xFFFF) break;
+            uint16_t len = miata_sprite_spans[sp++];
+            int sx0 = (int)x0;
+            int sx1 = sx0 + (int)len;
+            int dx0 = sx0;
+            int dx1 = sx1;
+            if (clipRadius >= 0) {
+                int c0 = clipX0 - MIATA_SPRITE_X;
+                int c1 = clipX1 - MIATA_SPRITE_X;
+                if (c0 > dx0) dx0 = c0;
+                if (c1 < dx1) dx1 = c1;
+            }
+            if (dx1 > dx0) {
+                const uint8_t* src = miata_sprite_pixels + px + (dx0 - sx0);
+                int n = dx1 - dx0;
+                for (int i = 0; i < n; i++) {
+                    miata_row_buf[i] = palette[src[i] - 1];
+                }
+                LCD_DrawBuffer((uint16_t)(MIATA_SPRITE_X + dx0), (uint16_t)sy,
+                               (uint16_t)n, 1, miata_row_buf);
+            }
+            px += len;
+        }
+    }
+}
+
+static void drawBootMiata(unsigned long t) {
+    if (t < BOOT_T_MIATA_START) return;
+    float p = bootPhase(t, BOOT_T_MIATA_START, BOOT_T_MIATA_SHOW);
+    int radius = (int)(MIATA_REVEAL_MAX_R * p);
+    if (radius <= 0) return;
+    float pulse = 0.5f + 0.5f * sinf((float)t / 1300.0f * 2.0f * (float)PI);
+    bootGlowDisc(CENTER_X, CENTER_Y, 82 + (int)(6.0f * pulse),
+                 (0.10f + 0.05f * pulse) * p);
+    int clip = (radius >= MIATA_REVEAL_MAX_R) ? -1 : radius;
+    miataSpriteDraw(miataFrameForTime(t), clip);
 }
 
 struct BootAnimState {
@@ -904,6 +1026,10 @@ static void bootFilm(unsigned long t) {
                             bootHotColor(), (uint8_t)(fade * 255.0f + 0.5f));
     }
 
+    // 2c. the rotating Miata hero emerges from the core while the particle
+    //     vortex swirls around it; it spins continuously through the sweep.
+    drawBootMiata(t);
+
     // 3. impact: a bright core plus three shockwave rings running out through the
     //    bezel. Rings, not flat discs - a flat disc over the leather reads as a
     //    grey plate, while a wave of dots reads as light.
@@ -937,13 +1063,7 @@ static void bootFilm(unsigned long t) {
         }
     }
 
-    // 4. the emblem grows out of the flash
-    if (t >= BOOT_T_BADGE_START) {
-        float p = bootPhase(t, BOOT_T_BADGE_START, BOOT_T_BADGE_END);
-        bootEmblemDisc(24 + (int)((float)(BOOT_LOGO_PX - 24) * p));
-    }
-
-    // 5. the blast writes the gauge. Sweeping here, inside the film, is what makes
+    // 4. the blast writes the gauge. Sweeping here, inside the film, is what makes
     //    the impact and the self-test one gesture instead of two beats: the wave
     //    lands, and the ring starts lighting out of it.
     if (t >= BOOT_T_SWEEP_START) {
@@ -970,7 +1090,7 @@ static void bootFilm(unsigned long t) {
         }
     }
 
-    // 6. lock pulse: a bright wave leaves the full ring outward
+    // 5. lock pulse: a bright wave leaves the full ring outward
     if (t >= BOOT_T_LOCK_START && t < BOOT_T_LOCK_END - 150) {
         float age = (float)(t - BOOT_T_LOCK_START) /
                     (float)(BOOT_T_LOCK_END - BOOT_T_LOCK_START);
@@ -997,10 +1117,11 @@ bool bootApply(unsigned long t) {
     // ---- film ----
     if (!bootState.filmDone) {
         if (t < BOOT_T_FILM_END) {
-            // 25 fps while particles and the impact are on screen; 20 fps once
-            // only the sweep and lock pulse are moving. With the framebuffer's
-            // dirty-band flush that is still a small slice of the QSPI budget.
-            unsigned long frameMs = (t < BOOT_T_BADGE_END) ? BOOT_FILM_FRAME_MS : 50;
+            // 25 fps while particles, the car and the impact are on screen;
+            // 20 fps once only the sweep and lock pulse are moving. With the
+            // framebuffer's dirty-band flush that is still a small slice of the
+            // QSPI budget.
+            unsigned long frameMs = (t < BOOT_T_FLASH_END) ? BOOT_FILM_FRAME_MS : 50;
             if (!bootState.filmAny || t - bootState.filmT >= frameMs) {
                 bootFilm(t);
                 bootState.filmT = t;
@@ -1014,7 +1135,7 @@ bool bootApply(unsigned long t) {
         drew = true;
     }
 
-    // ---- ring settles back to unlit around the emblem ----
+    // ---- ring settles back to unlit around the Miata ----
     int settleTarget = (int)(bootPhase(t, BOOT_T_FILM_END, BOOT_T_SETTLE_END) * BOOT_RING_SEGS + 0.5f);
     while (bootState.settled < settleTarget) {
         bootRingDot(BOOT_RING_SEGS - 1 - bootState.settled, MX5_DARKGRAY);
@@ -1081,7 +1202,7 @@ bool ui_startupFrame(unsigned long t, bool seek) {
 //
 //   ring       dots fill as what is left of the countdown burns down, and a
 //              comet laps the dial, brightening the dots it passes;
-//   emblem     breathes between 196 and 204 px;
+//   Miata      holds the 3/4 hero pose with a breathing halo;
 //   caption    the loading message rotates every 4 s, with the seconds under it.
 //
 // `totalEl` is milliseconds since power-on, not since the intro ended: the
@@ -1100,8 +1221,10 @@ void ui_bootWaitFrame(unsigned long totalEl) {
     drawBackground();
 
     float breath = 0.5f + 0.5f * sinf((float)el / 2600.0f * 2.0f * (float)PI);
-    // 196..204 around the intro's final 200, so the hand-off has no size step.
-    bootEmblemDisc(196 + (int)(breath * 8.0f));
+    // The Miata is the hero of the wait too. A slow pulse in the halo keeps
+    // the screen alive while the car holds the exact pose the intro landed on.
+    bootGlowDisc(CENTER_X, CENTER_Y, 82 + (int)(6.0f * breath), 0.10f + 0.05f * breath);
+    miataSpriteDraw(0, -1);
 
     int progress = (int)((el * (unsigned long)BOOT_RING_SEGS) / span);
     if (progress > BOOT_RING_SEGS) progress = BOOT_RING_SEGS;
@@ -1393,7 +1516,7 @@ static void drawGearLadder(bool forceFullRepaint) {
         // the placeholder, clear just that row - a full-block clear left a dark
         // rectangle under the "WAITING" pill.
         int clearH = (ladderMode == 1 || mode == 1) ? blockH + 8 : rowH + 8;
-        LCD_FillRect(x - 4, startY - 4, rowW + 8, clearH, COLOR_BG);
+        drawBackgroundRegion(x - 4, startY - 4, rowW + 8, clearH);
         ladderMode = (int8_t)mode;
         for (int i = 0; i < 6; i++) {
             lastCellRpm[i] = 0xFFFF;
@@ -1594,7 +1717,6 @@ void drawOverviewScreen() {
     // value is cheaper than the old per-digit comparison bookkeeping.
     if (needsFullRedraw || rpmChanged || rpmColor != lastRpmAccent) {
         if (!rpmLabelDrawn) {
-            LCD_FillRect(rpmChipX - 4, chipY - 4, chipW + 8, chipH + 8, COLOR_BG);
             LCD_FillRoundRect(rpmChipX, chipY, chipW, chipH, 16, COLOR_BG_CARD);
             drawCentered(rpmChipCx, chipY + chipH - 15, "RPM", MX5_GRAY, COLOR_BG_CARD, 1);
             rpmLabelDrawn = true;
@@ -1613,7 +1735,6 @@ void drawOverviewScreen() {
     // ---- Speed chip ----
     if (needsFullRedraw || speedChanged) {
         if (!mphLabelDrawn) {
-            LCD_FillRect(mphChipX - 4, chipY - 4, chipW + 8, chipH + 8, COLOR_BG);
             LCD_FillRoundRect(mphChipX, chipY, chipW, chipH, 16, COLOR_BG_CARD);
             drawCentered(mphChipCx, chipY + chipH - 15, settings.useMPH ? "MPH" : "KMH",
                          MX5_GRAY, COLOR_BG_CARD, 1);
@@ -1702,7 +1823,6 @@ void drawOverviewScreen() {
     else if (telemetry.coolantTemp > 200) coolColor = MX5_ORANGE;
 
     if (needsFullRedraw) {
-        LCD_FillRect(leftX - 4, cardY - 4, cardW + 8, cardH + 8, COLOR_BG);
         LCD_FillRoundRect(leftX, cardY, cardW, cardH, 10, COLOR_BG_CARD);
         LCD_DrawString(leftX + 9, cardY + 8,  "COOL", MX5_GRAY, COLOR_BG_CARD, 1);
         LCD_DrawString(leftX + 9, cardY + 44, "OIL",  MX5_GRAY, COLOR_BG_CARD, 1);
@@ -1775,7 +1895,6 @@ void drawOverviewScreen() {
     else if (displayRange < 100) rangeColor = MX5_YELLOW;
 
     if (needsFullRedraw) {
-        LCD_FillRect(rightX - 4, cardY - 4, cardW + 8, cardH + 8, COLOR_BG);
         LCD_FillRoundRect(rightX, cardY, cardW, cardH, 10, COLOR_BG_CARD);
         LCD_DrawString(rightX + 9, cardY + 4,  "AVG MPG",  MX5_GRAY, COLOR_BG_CARD, 1);
         LCD_DrawString(rightX + 9, cardY + 32, "INST MPG", MX5_GRAY, COLOR_BG_CARD, 1);

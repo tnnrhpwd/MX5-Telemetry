@@ -406,9 +406,11 @@ visible corruption on the panel for four separate reasons:
    the same bug: `LCD_FillRect()` freed its buffer, and `LCD_DrawImage()` reused its band buffer,
    before the transfer completed. Every panel write now waits on the color-done callback from the
    final chunk of the transfer (`panel_hw_draw()`), so staging buffers are safe to reuse.
-2. **`playStartupAnimation()` flushed every 1 ms**, even when `ui_startupFrame()` had not advanced
-   a frame. That re-sent the same 253 KB frame dozens of times a second and flooded the queue.
-   `ui_startupFrame()` now reports whether it changed pixels, and only then is `LCD_Flush()` called.
+2. **The old `playStartupAnimation()` loop flushed every 1 ms**, even when `ui_startupFrame()` had
+   not advanced a frame. That re-sent the same 253 KB frame dozens of times a second and flooded
+   the queue. `ui_startupFrame()` now reports whether it changed pixels, and the firmware only
+   flushes then. The intro is also driven from `loop()` instead of blocking `setup()`, so serial,
+   touch and the Pi link stay live and live telemetry yields immediately to the Overview.
 3. **The framebuffer was switched off after the intro.** The boot wait and link-lost screens are
    also full-screen repaints; they went straight to GRAM region-by-region and flickered at 8–10
    fps. The framebuffer now stays enabled for the rest of the firmware, with dirty-band tracking
@@ -430,6 +432,14 @@ visible corruption on the panel for four separate reasons:
 3. **Wait for each transfer to complete** before reusing `fb_stage`; without this the band queue
    corrupts the frame. TE gating was not needed once the staging race was removed.
 4. **Keep the framebuffer on** for the intro, the boot wait, link-lost and screen transitions.
+5. **Drive the intro from `loop()`** instead of blocking `setup()`, so serial/touch stay live and
+   the first telemetry line yields straight to the live Overview. Overview card/chip backdrops
+   no longer stamp `COLOR_BG` boxes over the carbon texture, and the gear ladder restores the
+   backdrop region when its mode changes.
+6. **Rotating Miata hero.** The startup film now reveals a blue 32-frame Miata turntable at
+   centre (264×128 indexed spans, ~0.55 MB in flash) and keeps it spinning at 16 fps while the
+   particle vortex streams and orbits around it. It lands on the front 3/4 pose for the settle
+   and boot wait.
 
 ### On “more polished and impressive”
 

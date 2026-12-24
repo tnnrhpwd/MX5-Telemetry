@@ -567,6 +567,21 @@ void LCD_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_
     }
 }
 
+void LCD_DrawImageRegion(uint16_t dst_x, uint16_t dst_y, uint16_t w, uint16_t h,
+                         const uint16_t* data, uint16_t src_w, uint16_t src_x, uint16_t src_y) {
+    if (!data) return;
+    for (uint16_t row = 0; row < h; row++) {
+        for (uint16_t col = 0; col < w; col++) {
+            int px = (int)dst_x + (int)col;
+            int py = (int)dst_y + (int)row;
+            if (px < 0 || px >= FB_W || py < 0 || py >= FB_H) continue;
+            uint16_t raw = data[(size_t)(src_y + row) * src_w + src_x + col];
+            uint16_t rgb565 = (uint16_t)((raw << 8) | (raw >> 8));
+            set_px(px, py, rgb565_to_rgb888(rgb565));
+        }
+    }
+}
+
 void LCD_DrawImageWithAlpha(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                             const uint16_t* rgb_data, const uint8_t* alpha_data,
                             uint16_t bg_color) {

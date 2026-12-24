@@ -73,6 +73,10 @@ void LCD_DrawThickArc(uint16_t x, uint16_t y, uint16_t r, uint16_t thickness,
 
 // Image drawing (RGB565 format, data already byte-swapped for BIG endian)
 void LCD_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t* data);
+// Blit a sub-rectangle of a larger big-endian RGB565 image (used to restore the
+// carbon backdrop under overlays without painting a flat COLOR_BG box).
+void LCD_DrawImageRegion(uint16_t dst_x, uint16_t dst_y, uint16_t w, uint16_t h,
+                         const uint16_t* data, uint16_t src_w, uint16_t src_x, uint16_t src_y);
 void LCD_DrawImageWithAlpha(uint16_t x, uint16_t y, uint16_t w, uint16_t h, 
                             const uint16_t* rgb_data, const uint8_t* alpha_data,
                             uint16_t bg_color);
