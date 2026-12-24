@@ -14,6 +14,7 @@ import logging
 import time
 
 from roof_controller import RoofController, RoofControllerError
+from settings_schema import parse_setting_value
 
 logger = logging.getLogger(__name__)
 
@@ -222,7 +223,8 @@ class LinkService:
 
     def set_screen(self, screen_num):
         """Change to a specific screen by index."""
-        if 0 <= screen_num < SCREEN_COUNT:
+        if isinstance(screen_num, int) and not isinstance(screen_num, bool) \
+                and 0 <= screen_num < SCREEN_COUNT:
             self.display_app.change_screen(screen_num)
             return {'success': True, 'screen': screen_num}, 200
         return {'success': False, 'error': 'Invalid screen number'}, 400
@@ -250,22 +252,22 @@ class LinkService:
                 # Reinitialize data sources if demo mode changed
                 app._init_data_sources()
             elif name == 'brightness':
-                app.settings.brightness = int(value)
+                app.settings.brightness = parse_setting_value(name, value)
             elif name == 'volume':
-                app.settings.volume = int(value)
+                app.settings.volume = parse_setting_value(name, value)
                 app.sound.set_volume(app.settings.volume)
             elif name == 'shift_rpm':
-                app.settings.shift_rpm = int(value)
+                app.settings.shift_rpm = parse_setting_value(name, value)
             elif name == 'redline_rpm':
-                app.settings.redline_rpm = int(value)
+                app.settings.redline_rpm = parse_setting_value(name, value)
             elif name == 'use_mph':
                 app.settings.use_mph = _truthy(value)
             elif name == 'tire_low_psi':
-                app.settings.tire_low_psi = float(value)
+                app.settings.tire_low_psi = parse_setting_value(name, value)
             elif name == 'tire_high_psi':
-                app.settings.tire_high_psi = float(value)
+                app.settings.tire_high_psi = parse_setting_value(name, value)
             elif name == 'coolant_warn':
-                app.settings.coolant_warn_f = int(value)
+                app.settings.coolant_warn_f = parse_setting_value(name, value)
             elif name == 'led_sequence':
                 seq = int(value)
                 if not 1 <= seq <= 4:
@@ -333,7 +335,7 @@ class LinkService:
                 app.settings.led_brightness = level
                 self._push_led(app)
             elif name == 'clutch_display_mode':
-                app.settings.clutch_display_mode = int(value)
+                app.settings.clutch_display_mode = parse_setting_value(name, value)
             elif name == 'theme_scheme':
                 # The phone app owns the theme; the Pi only mirrors it so the
                 # round display can follow when the phone is not connected.
@@ -465,11 +467,13 @@ class LinkService:
             if kind == 'speed':
                 self.roof.set_speed(value)
             elif kind == 'auto':
-                self.roof.set_auto(value)
+                self.roof.set_auto(_truthy(value))
             elif kind == 'mode':
                 self.roof.set_mode(value)
             else:
                 return {'success': False, 'error': 'Unknown roof command'}, 400
+        except (TypeError, ValueError):
+            return {'success': False, 'error': 'Invalid value for %s' % kind}, 400
         except RoofControllerError as e:
             return {'success': False, 'error': str(e)}, 503
         return {'success': True, 'roof': self.roof_status()}, 200

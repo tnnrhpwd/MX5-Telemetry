@@ -171,6 +171,18 @@ final class BleTransport extends BtTransport {
 
     @Override
     protected void open() throws IOException {
+        try {
+            openConnection();
+        } catch (IOException e) {
+            closePipe();
+            throw e;
+        } catch (SecurityException e) {
+            closePipe();
+            throw new IOException("Bluetooth permission denied", e);
+        }
+    }
+
+    private void openConnection() throws IOException {
         BluetoothDevice device = devices.device();
         if (device == null) {
             throw new IOException(devices.reason());
@@ -203,8 +215,10 @@ final class BleTransport extends BtTransport {
 
         try {
             // autoConnect=false: a direct connection to an already-bonded device, which
-            // also means no scanning and therefore no scan permission.
-            gatt = device.connectGatt(context, false, callback);
+            // also means no scanning and therefore no scan permission. Pin the LE
+            // transport: the Pi's adapter is dual-mode, and letting Android choose
+            // TRANSPORT_AUTO can make it try BR/EDR first or pick the wrong bearer.
+            gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE);
         } catch (SecurityException e) {
             throw new IOException("Bluetooth permission denied", e);
         }
@@ -409,13 +423,24 @@ final class BleTransport extends BtTransport {
                             int off) throws IOException {
         long deadline = System.currentTimeMillis() + WRITE_TIMEOUT_MS;
         while (true) {
+            if (!connected) {
+                throw new IOException("BLE link closed");
+            }
             int code;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                code = g.writeCharacteristic(c, part, WRITE_TYPE);
-            } else {
-                c.setWriteType(WRITE_TYPE);
-                c.setValue(part);
-                code = g.writeCharacteristic(c) ? BluetoothGatt.GATT_SUCCESS : -1;
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    code = g.writeCharacteristic(c, part, WRITE_TYPE);
+                } else {
+                    c.setWriteType(WRITE_TYPE);
+                    c.setValue(part);
+                    // Pre-33 returns only a boolean. A false here is usually the stack
+                    // still draining the previous no-response write, so treat it like
+                    // the explicit busy status that API 33 returns and retry briefly.
+                    code = g.writeCharacteristic(c)
+                            ? BluetoothGatt.GATT_SUCCESS : GATT_WRITE_REQUEST_BUSY;
+                }
+            } catch (SecurityException e) {
+                throw new IOException("Bluetooth permission denied", e);
             }
             if (code == BluetoothGatt.GATT_SUCCESS) {
                 return;
@@ -572,7 +597,8 @@ final class BleTransport extends BtTransport {
                 return;
             }
             lastConnectStatus = status;
-            connected = newState == BluetoothProfile.STATE_CONNECTED;
+            connected = status == BluetoothGatt.GATT_SUCCESS
+                    && newState == BluetoothProfile.STATE_CONNECTED;
             if (!connected) {
                 // Unblocks a pending receiveLine rather than leaving it to wait out the
                 // full reply timeout after the link has already gone.

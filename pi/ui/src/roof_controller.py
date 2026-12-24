@@ -249,7 +249,11 @@ class RoofController:
         return self._transact("s %d" % mph)
 
     def set_auto(self, value):
-        return self._transact("a %d" % (1 if value else 0))
+        if isinstance(value, str):
+            on = value.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            on = bool(value)
+        return self._transact("a %d" % (1 if on else 0))
 
     def set_mode(self, mode):
         mode = int(mode)

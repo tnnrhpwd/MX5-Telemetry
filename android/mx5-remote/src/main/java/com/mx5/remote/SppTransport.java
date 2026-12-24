@@ -325,6 +325,10 @@ final class SppTransport extends BtTransport {
         reader = null;
         closeQuietly(old);
         clearReceived();
+        // Wake any request blocked on this socket (for example one waiting while the
+        // user taps Reconnect). The reader's own finally cannot do it: socket is
+        // already null, so its ownership check sees a superseded reader.
+        notifyClosed();
     }
 
     private static void closeQuietly(BluetoothSocket s) {

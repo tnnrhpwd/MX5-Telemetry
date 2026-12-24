@@ -104,6 +104,9 @@ class LinkProtocol:
             logger.warning("Link auth failure %d", self._auth_failures)
             return self._error(req_id, 'Bad token')
         self._authed = True
+        # A successful authentication clears earlier bad-token attempts so a later
+        # reconnect is not closed after only one mistake because old failures lingered.
+        self._auth_failures = 0
         return self._ok(req_id, {
             'protocol': PROTOCOL_VERSION,
             'authenticated': True,

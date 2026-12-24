@@ -111,6 +111,7 @@ except ImportError:
 # it to ever be unavailable - and the INST MPG card must not go blank because a
 # different feature failed to import.
 from instant_mpg import InstantMPG, MAX_MAF_AGE_SEC, MPG_PER_GPS_AIR
+from settings_schema import SETTING_RANGES, parse_setting_value
 
 # Try to import ADS1115 voltage monitor (optional on non-Pi systems)
 try:
@@ -374,6 +375,8 @@ def load_persisted_settings(path: str, settings) -> list:
                 value = str(raw)
             else:
                 continue
+            if key in SETTING_RANGES or key == 'coolant_warn_f':
+                value = parse_setting_value(key, value)
         except (TypeError, ValueError):
             continue
         setattr(settings, key, value)
@@ -417,9 +420,6 @@ class SoundManager:
             
             if mixer_info:
                 # Mixer already initialized - reinit with low-latency settings
-                freq, fmt, channels = mixer_info
-                self._stereo = channels == 2
-                # Always reinitialize with low-latency buffer
                 pygame.mixer.quit()
                 pygame.mixer.init(frequency=22050, size=-16, channels=2, buffer=256)
                 mixer_info = pygame.mixer.get_init()
@@ -427,9 +427,11 @@ class SoundManager:
             else:
                 pygame.mixer.init(frequency=22050, size=-16, channels=2, buffer=256)
                 mixer_info = pygame.mixer.get_init()
-                self._stereo = mixer_info[2] == 2 if mixer_info else False
                 print(f"Mixer initialized: {mixer_info}")
-            
+            # Always derive stereo from the mixer's *new* format, not the one that was
+            # open before the reinit (a mono default would otherwise give mono buffers
+            # to a stereo mixer).
+            self._stereo = bool(mixer_info and mixer_info[2] == 2)
             self._generate_sounds()
             print(f"Sound effects enabled: {len(self._sounds)} sounds, stereo={self._stereo}, volume={self._volume}")
         except Exception as e:
@@ -726,6 +728,7 @@ class PiDisplayApp:
         self.telemetry = TelemetryData()
         self.settings = Settings()  # demo_mode is controlled via settings.demo_mode
         self._settings_last = None
+        self._settings_lock = threading.RLock()
         self._load_settings()
         
         # Sound manager
@@ -984,7 +987,8 @@ class PiDisplayApp:
                     raw, buf = buf.split(b"\n", 1)
                     line = raw.decode('ascii', 'replace').strip()
                     self._handle_led_line(line)
-            self.led_status = {'connected': False}
+            if getattr(self, '_led_reader_stop', None) is stop:
+                self.led_status = {'connected': False}
 
         threading.Thread(target=run, name="arduino-reader", daemon=True).start()
 
@@ -1207,45 +1211,56 @@ class PiDisplayApp:
     def _on_esp32_setting_change(self, name: str, value: str):
         """Callback when ESP32 display changes a setting - sync to Pi settings"""
         changed = False
-        
-        if name == "brightness":
-            self.settings.brightness = int(value)
-            changed = True
-        elif name == "volume":
-            self.settings.volume = int(value)
-            self.sound.set_volume(self.settings.volume)
-            changed = True
-        elif name == "shift_rpm":
-            self.settings.shift_rpm = int(value)
-            changed = True
-        elif name == "redline_rpm":
-            self.settings.redline_rpm = int(value)
-            changed = True
-        elif name == "use_mph":
-            self.settings.use_mph = (value == "1" or value.lower() == "true")
-            changed = True
-        elif name == "tire_low_psi":
-            self.settings.tire_low_psi = float(value)
-            changed = True
-        elif name == "coolant_warn":
-            self.settings.coolant_warn_f = int(value)
-            changed = True
-        elif name == "demo_mode":
-            new_demo = (value == "1" or value.lower() == "true")
-            if new_demo != self.settings.demo_mode:
-                self.settings.demo_mode = new_demo
-                self._on_data_source_changed()
-            changed = True
-        elif name == "led_sequence":
-            new_seq = int(value)
-            if 1 <= new_seq <= LED_SEQ_COUNT:
-                self.settings.led_sequence = new_seq
-                self._send_led_sequence_to_arduino()
-                self._save_led_settings()
-            changed = True
-        elif name == "timeout":
-            # Screen timeout - Pi doesn't use this currently but store it
-            pass
+        text = str(value).strip()
+        truthy = text.lower() in ("1", "true", "yes", "on")
+        try:
+            if name == "brightness":
+                self.settings.brightness = parse_setting_value(name, text)
+                changed = True
+            elif name == "volume":
+                self.settings.volume = parse_setting_value(name, text)
+                self.sound.set_volume(self.settings.volume)
+                changed = True
+            elif name == "shift_rpm":
+                self.settings.shift_rpm = parse_setting_value(name, text)
+                changed = True
+            elif name == "redline_rpm":
+                self.settings.redline_rpm = parse_setting_value(name, text)
+                changed = True
+            elif name == "use_mph":
+                self.settings.use_mph = truthy
+                changed = True
+            elif name == "tire_low_psi":
+                self.settings.tire_low_psi = parse_setting_value(name, text)
+                changed = True
+            elif name == "tire_high_psi":
+                self.settings.tire_high_psi = parse_setting_value(name, text)
+                changed = True
+            elif name == "coolant_warn":
+                self.settings.coolant_warn_f = parse_setting_value(name, text)
+                changed = True
+            elif name == "clutch_display_mode":
+                self.settings.clutch_display_mode = parse_setting_value(name, text)
+                changed = True
+            elif name == "demo_mode":
+                new_demo = truthy
+                if new_demo != self.settings.demo_mode:
+                    self.settings.demo_mode = new_demo
+                    self._on_data_source_changed()
+                changed = True
+            elif name == "led_sequence":
+                new_seq = int(text)
+                if 1 <= new_seq <= LED_SEQ_COUNT:
+                    self.settings.led_sequence = new_seq
+                    self._send_led_sequence_to_arduino()
+                    self._save_led_settings()
+                    changed = True
+            elif name == "timeout":
+                # Screen timeout - Pi doesn't use this currently but store it
+                pass
+        except (TypeError, ValueError) as e:
+            print(f"Pi: Ignoring invalid ESP32 setting {name}={value!r}: {e}")
+            return
         
         if changed:
             self._save_settings()
@@ -1345,14 +1360,18 @@ class PiDisplayApp:
 
     def _save_settings(self):
         """Persist non-LED settings, skipping no-op slider updates."""
-        payload = settings_payload(self.settings)
-        if payload == getattr(self, '_settings_last', None):
-            return
-        try:
-            save_persisted_settings(self._settings_path(), self.settings)
-            self._settings_last = payload
-        except Exception as e:
-            print(f"Pi: Could not save settings: {e}")
+        lock = getattr(self, '_settings_lock', None)
+        if lock is None:
+            lock = self._settings_lock = threading.RLock()
+        with lock:
+            payload = settings_payload(self.settings)
+            if payload == getattr(self, '_settings_last', None):
+                return
+            try:
+                save_persisted_settings(self._settings_path(), self.settings)
+                self._settings_last = payload
+            except Exception as e:
+                print(f"Pi: Could not save settings: {e}")
 
     LED_PERSISTED_KEYS = (
         'led_enabled', 'led_color_mode', 'led_sequence', 'led_brightness',
@@ -1370,28 +1389,44 @@ class PiDisplayApp:
         except Exception as e:
             print(f"Pi: Could not read {path}: {e}")
             return
+        if not isinstance(stored, dict):
+            print(f"Pi: Ignoring invalid LED settings in {path}: expected an object")
+            return
         applied = []
         for key in self.LED_PERSISTED_KEYS:
-            if key in stored:
-                setattr(self.settings, key, stored[key])
-                applied.append(key)
+            if key not in stored:
+                continue
+            value = stored[key]
+            if key in ('led_ramp', 'led_shift_color'):
+                if not isinstance(value, str):
+                    continue
+            elif isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            setattr(self.settings, key, value)
+            applied.append(key)
         if applied:
             print(f"Pi: Restored {len(applied)} LED settings from {os.path.basename(path)}")
 
     def _save_led_settings(self):
         """Write the LED settings so a Pi restart does not undo the app's choices."""
-        payload = {k: getattr(self.settings, k) for k in self.LED_PERSISTED_KEYS}
-        # A slider drag calls this on every tick; identical payloads are already on disk.
-        if payload == getattr(self, '_led_settings_last', None):
-            return
-        path = self._led_settings_path()
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, 'w') as f:
-                json.dump(payload, f, indent=2)
-            self._led_settings_last = payload
-        except Exception as e:
-            print(f"Pi: Could not save LED settings: {e}")
+        lock = getattr(self, '_settings_lock', None)
+        if lock is None:
+            lock = self._settings_lock = threading.RLock()
+        with lock:
+            payload = {k: getattr(self.settings, k) for k in self.LED_PERSISTED_KEYS}
+            # A slider drag calls this on every tick; identical payloads are already on disk.
+            if payload == getattr(self, '_led_settings_last', None):
+                return
+            path = self._led_settings_path()
+            temp = path + '.tmp'
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(temp, 'w') as f:
+                    json.dump(payload, f, indent=2)
+                os.replace(temp, path)
+                self._led_settings_last = payload
+            except Exception as e:
+                print(f"Pi: Could not save LED settings: {e}")
 
     def apply_led_settings(self, persist: bool = True):
         """Push every LED setting to the strip, and remember it for the next boot."""
@@ -1662,8 +1697,18 @@ class PiDisplayApp:
                 self.clock.tick(60)  # 60 FPS for smooth G-force ball movement
         
         # Cleanup
+        if getattr(self, '_led_reader_stop', None):
+            self._led_reader_stop.set()
+        if self.arduino_serial:
+            try:
+                self.arduino_serial.close()
+            except Exception:
+                pass
+            self.arduino_serial = None
         if self.bt_link:
             self.bt_link.stop()
+        if self.web_server:
+            self.web_server.stop()
         if self.mpg_calculator:
             self.mpg_calculator.stop()
         if self.can_handler:
@@ -2171,10 +2216,10 @@ class PiDisplayApp:
             self.settings.use_mph = not self.settings.use_mph
             self._sync_setting_to_esp32("use_mph", self.settings.use_mph)
         elif sel == 6:  # Low tire PSI
-            self.settings.tire_low_psi = max(20, min(35, self.settings.tire_low_psi + delta * 0.5))
+            self.settings.tire_low_psi = max(15, min(40, self.settings.tire_low_psi + delta * 0.5))
             self._sync_setting_to_esp32("tire_low_psi", self.settings.tire_low_psi)
         elif sel == 7:  # Coolant warn
-            self.settings.coolant_warn_f = max(180, min(250, self.settings.coolant_warn_f + delta * 5))
+            self.settings.coolant_warn_f = max(180, min(260, self.settings.coolant_warn_f + delta * 5))
             self._sync_setting_to_esp32("coolant_warn", self.settings.coolant_warn_f)
         elif sel == 8:  # LED Sequence
             # Cycle through LED sequences (1-4)

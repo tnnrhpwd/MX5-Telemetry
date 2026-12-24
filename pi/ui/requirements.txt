@@ -1,4 +1,8 @@
 # MX5 Telemetry - Raspberry Pi Display Requirements
-# Install with: pip3 install -r requirements.txt
-
-pygame>=2.0.0
+# Install from the repo root with:
+#   python3 -m pip install -r pi/ui/requirements.txt
+#
+# Keep this a single source of truth with the root manifest. The web remote,
+# Bluetooth link, serial handlers and MPG calculator all run on the Pi too, so
+# listing only pygame here left `-InstallPiDeps` unable to start the app.
+-r ../../requirements.txt

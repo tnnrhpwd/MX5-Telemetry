@@ -31,7 +31,7 @@ The MX5 Telemetry system uses **three devices** working together:
 
 | Device | Purpose | Location | Connection |
 |--------|---------|----------|------------|
-| **Raspberry Pi 4B** | CAN hub + settings cache + HDMI display | Hidden (console/trunk) | MCP2515 (HS + MS CAN) |
+| **Raspberry Pi 4B** | CAN hub + settings cache + web/Bluetooth remote host | Hidden (console/trunk) | MCP2515 (HS + MS CAN) |
 | **ESP32-S3 Round Display** | Gauge display + BLE TPMS + G-force IMU | **Stock oil gauge hole** | Serial from Pi |
 | **Arduino Nano** | RPM LED strip controller | Gauge cluster bezel | Direct HS-CAN + Serial from Pi |
 
@@ -53,7 +53,7 @@ Pi (Central Hub)
     │
     ├──► Arduino (Serial) ───► LED sequence selection + settings sync
     │
-    └──► Pioneer (HDMI) ─────► Full dashboard display
+    └──► Phone (Android Auto / web) ─────► Full dashboard display
 ```
 
 ---
@@ -316,33 +316,33 @@ sudo systemctl enable mx5-display
 
 ### Settings Cache
 
-The Pi caches all user settings and syncs them to ESP32 and Arduino on startup:
-- Brightness levels
-- Shift RPM threshold
-- LED pattern/sequence
-- Warning thresholds
-- Units (mph/kph, °F/°C)
+The Pi persists user settings and syncs them to the ESP32 and Arduino on startup:
+- Brightness (10-100%) and volume
+- Shift/redline RPM and warning thresholds
+- Units (mph/km/h, °F)
+- Theme and LED strip palette/sequence/brightness/shift behavior
 
-Settings are stored in: `~/MX5-Telemetry/pi/config/settings.json`
+Files (gitignored, under the repo root on the Pi):
+- `~/MX5-Telemetry/state/settings.json` — non-LED settings (`demo_mode` is not persisted)
+- `~/MX5-Telemetry/state/led_settings.json` — LED strip settings
 
-### Boot Config Reference (`/boot/config.txt`)
+All writers validate the shared ranges; see `pi/ui/src/settings_schema.py`.
 
-Key settings required in `/boot/firmware/config.txt` (or `/boot/config.txt` on older
-Raspberry Pi OS) for HDMI output to the Pioneer head unit and the dual MCP2515 CAN
-controllers:
+### Boot Config Reference (`/boot/firmware/config.txt`)
+
+Key settings for the dual MCP2515 CAN controllers (HDMI to the Pioneer head unit is
+retired; the in-motion display is the Android Auto app):
 
 ```ini
-# HDMI (720p for Pioneer head unit)
-hdmi_group=1
-hdmi_mode=4
-hdmi_drive=2          # Force HDMI mode (vs DVI)
-dtoverlay=vc4-fkms-v3d,audio=on
-
 # CAN bus (dual MCP2515 - HS-CAN + MS-CAN)
 dtparam=spi=on
 dtoverlay=mcp2515-can0,oscillator=8000000,interrupt=25
 dtoverlay=mcp2515-can1,oscillator=8000000,interrupt=24
 ```
+
+On Bookworm the config file is `/boot/firmware/config.txt`. Run
+`sudo bash pi/setup_can_bus.sh` once; it backs up and edits the right file for the OS
+and installs the canonical `pi/mx5-can-setup.sh` + `pi/mx5-can.service`.
 
 ---
 
@@ -381,15 +381,15 @@ dtoverlay=mcp2515-can1,oscillator=8000000,interrupt=24
 
 ### Raspberry Pi Display Verification
 
-1. Check HDMI output to Pioneer head unit
+1. Check the Pi app service and web/Bluetooth remote (HDMI is retired)
 2. Should mirror same 8-screen layout as ESP32
 3. Test steering wheel button navigation
 4. Verify CAN bus status on System screen
 
 **Check CAN Status:**
 ```bash
-ssh pi@192.168.1.23 'candump can0'  # HS-CAN (500k)
-ssh pi@192.168.1.23 'candump can1'  # MS-CAN (125k)
+ssh pi@192.168.1.23 'candump can1'  # HS-CAN (500k, transmit enabled for OBD-II)
+ssh pi@192.168.1.23 'candump can0'  # MS-CAN (125k, listen-only)
 ```
 
 ### System Integration Test
@@ -428,8 +428,8 @@ ssh pi@192.168.1.23 'candump can1'  # MS-CAN (125k)
 
 | Problem | Solution |
 |---------|----------|
-| No HDMI output | Check `hdmi_force_hotplug=1` in `/boot/config.txt` |
-| CAN not working | Run `sudo ip link set can0 up type can bitrate 500000` |
+| Web remote unreachable | Check `systemctl status mx5-display`, `MX5_WEB_TOKEN`/`MX5_WEB_HOST` and port 5000 |
+| CAN not working | Run `sudo systemctl restart mx5-can`, then `ip -details link show can1` (HS) and `can0` (MS) |
 | Display service crashed | `sudo systemctl restart mx5-display` |
 | Can't SSH | Check Pi is on network, verify IP address |
 

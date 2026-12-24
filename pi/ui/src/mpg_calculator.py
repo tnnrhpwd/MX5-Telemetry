@@ -35,6 +35,7 @@ DATA SAFETY:
 """
 
 import json
+import math
 import os
 import time
 import threading
@@ -570,39 +571,62 @@ class MPGCalculator:
                 if filepath.exists() and filepath.stat().st_size > 10:
                     with open(filepath, 'r') as f:
                         candidate = json.load(f)
-                    # Validate: must have positive total_miles or be genuinely new
-                    if isinstance(candidate, dict) and candidate.get('total_miles', 0) >= 0:
-                        if data is None or candidate.get('total_miles', 0) > data.get('total_miles', 0):
-                            data = candidate
-                            source = label
-            except (json.JSONDecodeError, OSError, ValueError) as e:
+                    # Validate: must be an object with a finite, non-negative mileage.
+                    if not isinstance(candidate, dict):
+                        continue
+                    total_miles = self._finite_number(candidate.get('total_miles'), None)
+                    if total_miles is None or total_miles < 0:
+                        continue
+                    candidate['total_miles'] = total_miles
+                    if data is None or total_miles > data.get('total_miles', 0):
+                        data = candidate
+                        source = label
+            except (json.JSONDecodeError, OSError, ValueError, TypeError) as e:
                 print(f"MPG: Error reading {label} file ({filepath}): {e}")
                 continue
         
         if data:
-            # Restore data
-            self._lifetime_miles = max(0, data.get('total_miles', 0.0))
-            self._lifetime_gallons = max(0, data.get('total_gallons', 0.0))
-            self._recent_mpg_values = data.get('recent_mpg_values', [])
-            self._recent_distances = data.get('recent_distances', [])
-            self._fuel_at_milestone = data.get('fuel_at_milestone', None)
-            self._session_distance = max(0, data.get('session_distance', 0.0))
-            self._last_fuel_pct = data.get('last_fuel_pct', None)
+            # Restore data, coercing every field defensively: a hand-edited or
+            # partially written JSON object must not crash startup.
+            self._lifetime_miles = self._finite_number(data.get('total_miles'), 0.0)
+            self._lifetime_gallons = max(
+                0.0, self._finite_number(data.get('total_gallons'), 0.0))
+            recent_mpg = data.get('recent_mpg_values', [])
+            recent_dist = data.get('recent_distances', [])
+            if not isinstance(recent_mpg, list):
+                recent_mpg = []
+            if not isinstance(recent_dist, list):
+                recent_dist = []
+            fuel_at_milestone = self._finite_number(data.get('fuel_at_milestone'), None)
+            self._fuel_at_milestone = (
+                fuel_at_milestone if fuel_at_milestone is not None and fuel_at_milestone >= 0
+                else None)
+            self._session_distance = max(
+                0.0, self._finite_number(data.get('session_distance'), 0.0))
+            last_fuel = self._finite_number(data.get('last_fuel_pct'), None)
+            self._last_fuel_pct = (
+                last_fuel if last_fuel is not None and last_fuel >= 0 else None)
             
             # Validate loaded MPG values  
             valid_mpgs = []
             valid_dists = []
-            for mpg, dist in zip(self._recent_mpg_values, self._recent_distances):
-                if self.MIN_REASONABLE_MPG <= mpg <= self.MAX_REASONABLE_MPG and dist > 0:
+            for raw_mpg, raw_dist in zip(recent_mpg, recent_dist):
+                mpg = self._finite_number(raw_mpg, None)
+                dist = self._finite_number(raw_dist, None)
+                if mpg is not None and dist is not None and \
+                        self.MIN_REASONABLE_MPG <= mpg <= self.MAX_REASONABLE_MPG and dist > 0:
                     valid_mpgs.append(mpg)
                     valid_dists.append(dist)
             self._recent_mpg_values = valid_mpgs
             self._recent_distances = valid_dists
 
             # Air-flow totals (absent in files written before they existed)
-            self._maf_fuel_gal = max(0.0, data.get('maf_fuel_gal', 0.0))
-            self._maf_distance_mi = max(0.0, data.get('maf_distance_mi', 0.0))
-            self._maf_seconds = max(0.0, data.get('maf_seconds', 0.0))
+            self._maf_fuel_gal = max(
+                0.0, self._finite_number(data.get('maf_fuel_gal'), 0.0))
+            self._maf_distance_mi = max(
+                0.0, self._finite_number(data.get('maf_distance_mi'), 0.0))
+            self._maf_seconds = max(
+                0.0, self._finite_number(data.get('maf_seconds'), 0.0))
 
             # Calculate the initial average from whatever survived validation
             self._average_mpg, self._average_source = self._choose_average()
@@ -615,6 +639,22 @@ class MPGCalculator:
         else:
             print("MPG: No existing data file, starting fresh")
     
+    @staticmethod
+    def _finite_number(value, default=0.0):
+        """Return a finite float from JSON data, or `default`.
+
+        Corrupt-but-valid JSON (a string where a number belongs, null, NaN/Infinity,
+        or a list) must be treated like any other damaged file rather than raising
+        out of startup.
+        """
+        if isinstance(value, bool) or value is None:
+            return default
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return default
+        return number if math.isfinite(number) else default
+
     def _save_data(self, force: bool = False):
         """Save persistent data using atomic write with backup.
         
@@ -638,7 +678,8 @@ class MPGCalculator:
                 try:
                     with open(self.data_file, 'r') as f:
                         existing = json.load(f)
-                    existing_miles = existing.get('total_miles', 0)
+                    existing_miles = (self._finite_number(existing.get('total_miles'), 0.0)
+                                      if isinstance(existing, dict) else 0.0)
                     # If the file on disk has significantly more miles, something is wrong
                     # with our instance — refuse to overwrite
                     if existing_miles > self._lifetime_miles + 5.0:

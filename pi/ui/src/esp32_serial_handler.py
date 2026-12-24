@@ -189,6 +189,9 @@ class ESP32SerialHandler:
 
             with open(TPMS_CACHE_FILE, 'r') as f:
                 data = json.load(f)
+            if not isinstance(data, dict):
+                print(f"TPMS: Ignoring invalid cache at {TPMS_CACHE_FILE}")
+                return
 
             stored_ts = data.get('timestamp', 0)
             age_hours = (time.time() - stored_ts) / 3600 if stored_ts else float('inf')
@@ -292,8 +295,10 @@ class ESP32SerialHandler:
                 'last_update_str': self.tpms_last_update_str
             }
             
-            with open(TPMS_CACHE_FILE, 'w') as f:
+            temp = TPMS_CACHE_FILE + '.tmp'
+            with open(temp, 'w') as f:
                 json.dump(data, f, indent=2)
+            os.replace(temp, TPMS_CACHE_FILE)
                 
             print(f"TPMS: Saved cache (updated tires: {updated_tires if updated_tires else 'all'})")
         except Exception as e:
@@ -662,18 +667,6 @@ class ESP32SerialHandler:
         # Discard stale TPMS values before sending, so the display shows "--"
         self._apply_tpms_staleness()
         
-        # Priority: If there's a pending screen change, send it first and skip telemetry
-        if hasattr(self, '_pending_screen_index') and self._pending_screen_index is not None:
-            now = time.time()
-            if hasattr(self, '_last_screen_send_time'):
-                elapsed = now - self._last_screen_send_time
-                if elapsed >= 0.10:
-                    pending = self._pending_screen_index
-                    self._pending_screen_index = None
-                    self.send_screen_change(pending)
-                    return  # Skip telemetry this cycle to let ESP32 process screen change
-            return  # Skip telemetry while screen change is pending
-        
         try:
             # Use lock to prevent collision with screen commands
             with self._write_lock:
@@ -746,8 +739,9 @@ class ESP32SerialHandler:
         
         try:
             msg = f"SWC:{button_name}\n"
-            self.serial_conn.write(msg.encode('utf-8'))
-            self.last_tx_time = time.time()
+            with self._write_lock:
+                self.serial_conn.write(msg.encode('utf-8'))
+                self.last_tx_time = time.time()
             
         except Exception as e:
             print(f"ESP32 serial write error: {e}")
@@ -789,8 +783,9 @@ class ESP32SerialHandler:
             return
         
         try:
-            self.serial_conn.write(b"LEFT\n")
-            self.last_tx_time = time.time()
+            with self._write_lock:
+                self.serial_conn.write(b"LEFT\n")
+                self.last_tx_time = time.time()
         except Exception as e:
             print(f"ESP32 serial write error: {e}")
     
@@ -800,8 +795,9 @@ class ESP32SerialHandler:
             return
         
         try:
-            self.serial_conn.write(b"RIGHT\n")
-            self.last_tx_time = time.time()
+            with self._write_lock:
+                self.serial_conn.write(b"RIGHT\n")
+                self.last_tx_time = time.time()
         except Exception as e:
             print(f"ESP32 serial write error: {e}")
     
@@ -842,8 +838,9 @@ class ESP32SerialHandler:
                 value = f"{value:.1f}"
             
             msg = f"SET:{name}={value}\n"
-            self.serial_conn.write(msg.encode('utf-8'))
-            self.last_tx_time = time.time()
+            with self._write_lock:
+                self.serial_conn.write(msg.encode('utf-8'))
+                self.last_tx_time = time.time()
             print(f"ESP32: Sent setting {name}={value}")
             
         except Exception as e:
@@ -856,8 +853,9 @@ class ESP32SerialHandler:
 
         try:
             msg = f"SELECTION:{index}\n"
-            self.serial_conn.write(msg.encode('utf-8'))
-            self.last_tx_time = time.time()
+            with self._write_lock:
+                self.serial_conn.write(msg.encode('utf-8'))
+                self.last_tx_time = time.time()
         except Exception as e:
             print(f"ESP32 serial write error: {e}")
     
@@ -868,8 +866,9 @@ class ESP32SerialHandler:
         
         try:
             msg = f"NAVLOCK:{1 if locked else 0}\n"
-            self.serial_conn.write(msg.encode('utf-8'))
-            self.last_tx_time = time.time()
+            with self._write_lock:
+                self.serial_conn.write(msg.encode('utf-8'))
+                self.last_tx_time = time.time()
             print(f"ESP32: Sent NAVLOCK:{1 if locked else 0}")
         except Exception as e:
             print(f"ESP32 serial write error: {e}")
@@ -915,8 +914,9 @@ class ESP32SerialHandler:
 
         try:
             msg = f"THEME:{scheme},{1 if dark else 0}\n"
-            self.serial_conn.write(msg.encode('utf-8'))
-            self.last_tx_time = time.time()
+            with self._write_lock:
+                self.serial_conn.write(msg.encode('utf-8'))
+                self.last_tx_time = time.time()
             print(f"ESP32: Sent THEME:{scheme},{1 if dark else 0}")
         except Exception as e:
             print(f"ESP32 serial write error: {e}")
@@ -927,8 +927,9 @@ class ESP32SerialHandler:
             return
         
         try:
-            self.serial_conn.write(b"GET_SETTINGS\n")
-            self.last_tx_time = time.time()
+            with self._write_lock:
+                self.serial_conn.write(b"GET_SETTINGS\n")
+                self.last_tx_time = time.time()
         except Exception as e:
             print(f"ESP32 serial write error: {e}")
 

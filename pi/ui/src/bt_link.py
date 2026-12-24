@@ -159,6 +159,10 @@ class BtLink:
         # transport that just came up should be adopted, and a start() after a stop() would
         # otherwise build a link and immediately close it.
         self._stop.clear()
+        # A stop() during a blocked start could race with _ensure recording the next
+        # retry; starting again means trying now, not inheriting that dead timer.
+        self._retry_at.clear()
+        self._failures.clear()
         if self.mode in ('spp', 'both'):
             self._ensure('spp', self._start_spp)
         if self.mode in ('ble', 'both'):

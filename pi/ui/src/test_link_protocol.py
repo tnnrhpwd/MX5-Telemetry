@@ -305,6 +305,16 @@ def test_enough_bad_tokens_closes_the_link():
     assert 'authentication' in session.close_reason.lower()
 
 
+def test_successful_hello_clears_previous_auth_failures():
+    _, _, _, session = build()
+    for _ in range(MAX_AUTH_FAILURES - 1):
+        assert hello(session, token='example-nope')['ok'] is False
+    assert hello(session)['ok'] is True
+    assert session._protocol.auth_failures == 0
+    assert hello(session, token='example-nope')['ok'] is False
+    assert session.closed is False
+
+
 # -- reads -------------------------------------------------------------------
 
 def test_telemetry_returns_the_full_snapshot():

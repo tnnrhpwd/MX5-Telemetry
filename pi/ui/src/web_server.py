@@ -107,6 +107,7 @@ class WebRemoteServer:
         
         self._running = False
         self._thread = None
+        self._start_error = None
         self.host = None
         self.port = None
         
@@ -115,6 +116,12 @@ class WebRemoteServer:
         self._setup_socketio()
 
     # -- authentication -----------------------------------------------------
+
+    @staticmethod
+    def _json_body():
+        """Return the JSON object body, or an empty dict for non-object JSON."""
+        data = request.get_json(silent=True)
+        return data if isinstance(data, dict) else {}
 
     def _extract_token(self):
         """Extract the access token from Authorization / X-Auth-Token / query / body."""
@@ -131,8 +138,7 @@ class WebRemoteServer:
             return query.strip()
 
         if request.is_json:
-            data = request.get_json(silent=True) or {}
-            body = data.get('token')
+            body = self._json_body().get('token')
             if body:
                 return str(body).strip()
         return ''
@@ -226,7 +232,7 @@ class WebRemoteServer:
         @self._require_auth
         def update_setting():
             """Update any setting"""
-            data = request.get_json(silent=True) or {}
+            data = self._json_body()
             payload, status = self.link.update_setting(
                 data.get('name'), data.get('value'))
             if payload.get('success'):
@@ -239,7 +245,7 @@ class WebRemoteServer:
         @self._require_auth
         def led_command():
             """Forward a bench command to the LED strip (self-test, identify, demo rpm)."""
-            data = request.get_json(silent=True) or {}
+            data = self._json_body()
             payload, status = self.link.led_command(data.get('command'))
             return jsonify(payload), status
 
@@ -323,7 +329,7 @@ class WebRemoteServer:
 
     def _roof_apply(self, kind):
         """Apply one roof setting from an HTTP body, then notify the web clients."""
-        value = (request.get_json(silent=True) or {}).get('value')
+        value = self._json_body().get('value')
         payload, status = self.link.roof_set(kind, value)
         if payload.get('success'):
             self.socketio.emit('roof_changed', payload['roof'])
@@ -402,6 +408,7 @@ class WebRemoteServer:
 
         self.host = host
         self.port = port
+        self._start_error = None
         self._running = True
         self._thread = threading.Thread(
             target=self._run_server,
@@ -413,7 +420,13 @@ class WebRemoteServer:
     
     def _run_server(self, host, port):
         """Run Flask server (called in background thread)"""
-        self.socketio.run(self.app, host=host, port=port, debug=False, use_reloader=False)
+        try:
+            self.socketio.run(self.app, host=host, port=port, debug=False, use_reloader=False)
+        except Exception as e:
+            self._start_error = e
+            logger.exception("Web remote server stopped: %s", e)
+        finally:
+            self._running = False
     
     def stop(self):
         """Stop web server"""

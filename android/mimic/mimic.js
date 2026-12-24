@@ -772,13 +772,13 @@
         left.appendChild(sectionLabel('COLOR SCHEME'));
         left.appendChild(schemeGrid(opts));
         left.appendChild(sectionLabel('DISPLAY AND SOUND'));
-        left.appendChild(sliderBlock('Brightness', 80, 0, 100, 'accent'));
+        left.appendChild(sliderBlock('Brightness', 80, 10, 100, 'accent'));
         left.appendChild(sliderBlock('Volume', 70, 0, 100, 'accent'));
         left.appendChild(pillRow('Speed in mph', true));
         left.appendChild(pillRow('Demo mode', false));
         left.appendChild(sectionLabel('SHIFT LIGHT'));
-        left.appendChild(sliderBlock('Shift at', 6500, 3000, 8000, 'primary'));
-        left.appendChild(sliderBlock('Redline', 7200, 4000, 9000, 'primary'));
+        left.appendChild(sliderBlock('Shift at', 6500, 4000, 7500, 'primary'));
+        left.appendChild(sliderBlock('Redline', 7200, 5000, 8000, 'primary'));
 
         var right = el('div');
         right.style.cssText = 'flex:1 1 0; display:flex; flex-direction:column; min-width:0;';

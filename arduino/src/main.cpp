@@ -1396,6 +1396,13 @@ void startupAnimation() {
     strip.setPixelColor(LED_COUNT - 1, strip.Color(0, 0, 255));
     strip.show();
     delay(500);
+
+    // The animation deliberately ran at full brightness. Hand the strip back to the
+    // configured/saved level, otherwise a brightness restored from EEPROM is silently
+    // ignored until the next CFG:bright or pot movement.
+    strip.setBrightness(currentBrightness);
+    stripForceShow = true;
+    lastRenderedRPM = 0xFFFF;
 }
 
 // ============================================================================

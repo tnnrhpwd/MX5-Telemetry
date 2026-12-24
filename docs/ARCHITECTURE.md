@@ -105,19 +105,20 @@ IMU:0.25,-0.15\n               # Lateral, longitudinal G
 SCREEN_CHANGED:2\n             # User changed screen
 ```
 
-**Pi → Arduino** (9600 baud):
+**Pi → Arduino** (115200 baud):
 ```
 SEQ:1\n                        # LED sequence selection
 ```
 
 ### Settings Cache
 
-The Pi maintains all user settings and syncs to devices on startup:
+The Pi persists non-LED settings in `state/settings.json` and LED strip settings in
+`state/led_settings.json`, then syncs them to the devices on startup:
 
 ```
 ┌──────────────────────────────────────────────────┐
 │         RASPBERRY PI SETTINGS CACHE              │
-│     ~/MX5-Telemetry/pi/config/settings.json      │
+│     ~/MX5-Telemetry/state/settings.json              │
 ├──────────────────────────────────────────────────┤
 │                                                  │
 │  • Brightness (10-100%)                          │

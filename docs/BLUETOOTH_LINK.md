@@ -332,6 +332,12 @@ FMEA table lives in `AGENTS.md`):
 | Pi BtLink retried immediately after a slow BLE start failed; half-started transports leaked | Backoff timestamp was taken before the blocking `start()`; exception path dropped the transport without `stop()` | Backoff measured from failure completion; `_start_spp`/`_start_ble` stop partial objects; `_ensure` serialised with an RLock |
 | SPP accept thread could raise `AttributeError` when `stop()` cleared the listener between the loop check and `accept()` | Loop read the mutable field directly | Loop holds a local listener reference and exits cleanly when it is `None` |
 | Agent advertisement watchdog never tried again after 3 restarts even if the link recovered and later broke again | `_adv["restarts"]` was never reset when `ActiveInstances > 0` | Restart budget resets whenever an advertisement is observed |
+| Android BLE callbacks could throw unchecked `SecurityException` when permission was revoked mid-connect/write, bypassing transport cleanup | Only `connectGatt()` caught `SecurityException`; `discoverServices`, notifications and `writeCharacteristic` did not | `BleTransport.open()` wraps the whole open path, catches `SecurityException` and closes the client; writes convert it to `IOException`; `connectGatt` explicitly uses `TRANSPORT_LE`; connection state requires `GATT_SUCCESS`; pre-33 write failures retry as busy |
+| Android `notifyClosed()` left stale replies ahead of the close sentinel | It only offered an empty line, forcing a waiter to consume a queued backlog first | It clears queued lines/partial bytes under the framing lock then offers the sentinel |
+| A phone left at MTU 23 paid the 180→90→45→22→20 notification shrink on every reply | The Pi did not remember a refused notification size between replies | `BleServer` caches the learned chunk size and retries transient D-Bus failures twice before shrinking; resets the learned size when the session resets |
+| A newly accepted SPP peer could be reaped by a concurrent accept before its thread started | Peer was added to `_peers` before its thread was started/assigned | Thread is created and started while `_peers_lock` is held |
+| Prior bad-token attempts stayed on the protocol after a later valid `hello` | `_hello` did not clear `_auth_failures` on success | Successful authentication resets the bad-token counter |
+| Health check hardcoded the adapter name `MX5 Pi Link` | `MX5_BT_NAME` could be customized but `mx5-health.sh` still expected the default | Health reads `MX5_BT_NAME` from the running display process and checks that name |
 
 Operational constraints that remain outside code (config/permissions) are covered in
 "When it does not work" below and in the AGENTS.md invariant list: per-package
@@ -388,11 +394,12 @@ Two smaller rules exist so that a hiccup is not mistaken for a dead link:
   the next request tries whichever transport answered most recently, so a Bluetooth
   link that stuttered is retried before the tether's connect timeout. Transports that
   have never answered keep their chain order.
-- **One request may only spend 6 s walking the chain**, and each transport bounds its own
-  connect as well: 6 s for SPP's create-and-connect, 9 s for the whole of a BLE open. Failing
-  a poll quickly is better than holding the poll thread through three connects, because the
-  poll loop is what draws the link state: a request that takes fifteen seconds looks exactly
-  like a hung app.
+- **Each transport bounds its own connect**: 6 s for SPP's create-and-connect, 9 s for the
+  whole of a BLE open, and the HTTP tether is 1.5 s. There is no shared deadline that can
+  expire while one transport is still inside its own timeout and skip the next transport;
+  per-transport cooldowns and the total-failure backoff keep a failing walk from hammering
+  the stack. A poll that talks to a dead stack still fails promptly instead of hanging the
+  app.
 
 ### Permissions
 

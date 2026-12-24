@@ -32,6 +32,7 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include "esp32-hal-psram.h"
 #include <NimBLEDevice.h>
 #include <Preferences.h>
 #include <driver/temperature_sensor.h>
@@ -244,26 +245,32 @@ static inline bool serialHasRoom(int bytes) {
 // buffers) delays the sequence instead of silently stretching it. Nothing here
 // can outlive UI_BOOT_ANIM_MS plus one frame.
 static void playStartupAnimation() {
-    // Compose every frame in memory, then push it once.
+    // Compose every frame in memory, then push only the bands that changed.
     //
     // Drawing straight to the panel means each particle, ring and emblem row is its
     // own QSPI transaction - ~500-700 per frame - so the panel shows a half-built
     // picture for most of the animation. That is the flicker. Composing into the
-    // frame buffer and flushing it in 32 KB bands makes a frame land in 8
-    // transactions, and falls back to direct drawing if PSRAM is unavailable.
+    // frame buffer and flushing the dirty 32 KB bands makes a frame land atomically
+    // at the panel's update rate, and falls back to synchronous direct drawing if
+    // PSRAM is unavailable.
+    //
+    // The framebuffer stays enabled after the intro: the boot-wait, link-lost and
+    // screen-transition animations are also full-frame repaints, so they need the
+    // same atomic presentation.
     const bool framed = LCD_FramebufferEnable();
-    Serial.printf("Boot framebuffer: %s\n", framed ? "on" : "OFF (PSRAM unavailable)");
+    Serial.printf("Boot framebuffer: %s (free PSRAM: %u bytes)\n",
+                  framed ? "on" : "OFF (PSRAM unavailable)", (unsigned)ESP.getFreePsram());
 
     const unsigned long t0 = millis();
     for (;;) {
         unsigned long t = millis() - t0;
         if (t > UI_BOOT_ANIM_MS) t = UI_BOOT_ANIM_MS;
-        ui_startupFrame(t);
-        LCD_Flush();          // a no-op when the frame buffer could not be allocated
+        // Only flush when the sequencer actually advanced a frame; the tight loop
+        // otherwise re-sends the same full frame dozens of times a second.
+        if (ui_startupFrame(t)) LCD_Flush();
         if (t >= UI_BOOT_ANIM_MS) break;
         delay(1);
     }
-    LCD_FramebufferDisable();
 }
 
 void setup() {
@@ -272,6 +279,13 @@ void setup() {
     // once rather than stall the first write of every frame.
     Serial.setTxTimeoutMs(1);
     delay(100);
+
+    // OPI PSRAM backs the framebuffer. The Arduino core normally initialises it
+    // before setup(), but call it explicitly when a board variant comes up without
+    // it so the boot animation never silently loses its framebuffer.
+    if (!psramFound()) psramInit();
+    Serial.printf("PSRAM: %s (%u bytes free)\n",
+                  psramFound() ? "ready" : "not found", (unsigned)ESP.getFreePsram());
     
     Serial.println("MX5 Telemetry Display Starting...");
     
@@ -296,6 +310,10 @@ void setup() {
     // Initialize display and touch
     Serial.println("Initializing LCD...");
     LCD_Init();
+    // LCD_Init() leaves the panel at full brightness. Apply the stored/configured
+    // level so the Brightness setting actually reaches the backlight PWM.
+    settings.brightness = constrain(settings.brightness, 10, 100);
+    LCD_SetBacklight((uint8_t)settings.brightness);
     Serial.println("Display initialized!");
 
     // Restore the theme before anything is painted, so the boot animation is
@@ -543,7 +561,11 @@ void loop() {
             // Clear fullRedraw flag after drawing
             needsFullRedraw = false;
         }
-        
+
+        // Present the composed frame atomically. In direct mode this is a no-op;
+        // in framebuffer mode only the bands touched by this redraw are pushed.
+        LCD_Flush();
+
         // Process serial again after drawing in case commands arrived
         handleSerialCommands();
     }
@@ -1332,19 +1354,20 @@ void parseSettingsCommand(String data) {
     bool changed = false;
     
     if (name == "brightness") {
-        settings.brightness = value.toInt();
+        settings.brightness = constrain(value.toInt(), 10, 100);
+        LCD_SetBacklight((uint8_t)settings.brightness);
         changed = true;
     }
     else if (name == "volume") {
-        settings.volume = value.toInt();
+        settings.volume = constrain(value.toInt(), 0, 100);
         changed = true;
     }
     else if (name == "shift_rpm") {
-        settings.shiftRPM = value.toInt();
+        settings.shiftRPM = constrain(value.toInt(), 4000, 7500);
         changed = true;
     }
     else if (name == "redline_rpm") {
-        settings.redlineRPM = value.toInt();
+        settings.redlineRPM = constrain(value.toInt(), 5000, 8000);
         changed = true;
     }
     else if (name == "use_mph") {
@@ -1352,11 +1375,11 @@ void parseSettingsCommand(String data) {
         changed = true;
     }
     else if (name == "tire_low_psi") {
-        settings.tireLowPSI = value.toFloat();
+        settings.tireLowPSI = constrain(value.toFloat(), 15.0f, 40.0f);
         changed = true;
     }
     else if (name == "coolant_warn") {
-        settings.coolantWarnF = value.toInt();
+        settings.coolantWarnF = constrain(value.toInt(), 180, 260);
         changed = true;
     }
     else if (name == "demo_mode") {
@@ -1365,7 +1388,7 @@ void parseSettingsCommand(String data) {
         changed = true;
     }
     else if (name == "timeout") {
-        settings.screenTimeout = value.toInt();
+        settings.screenTimeout = constrain(value.toInt(), 0, 300);
         changed = true;
     }
     else if (name == "led_sequence") {

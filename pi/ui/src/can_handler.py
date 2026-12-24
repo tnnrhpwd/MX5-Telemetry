@@ -800,10 +800,12 @@ class CANHandler:
         if self._ms_thread:
             self._ms_thread.join(timeout=1.0)
         
-        if self.hs_can:
-            self.hs_can.shutdown()
-        if self.ms_can:
-            self.ms_can.shutdown()
+        for bus in (self.hs_can, self.ms_can):
+            if bus:
+                try:
+                    bus.shutdown()
+                except Exception as e:
+                    print(f"CAN shutdown error: {e}")
         
         self.connected = False
     

@@ -169,6 +169,15 @@ def test_a_write_failure_still_closes_the_port():
     assert FakeSerial.handles[0].is_open is False
 
 
+def test_set_auto_reads_string_zero_as_off():
+    reset()
+    controller().set_auto('0')
+    assert FakeSerial.handles[0].written == [b'a 0\n']
+    reset()
+    controller().set_auto('1')
+    assert FakeSerial.handles[0].written == [b'a 1\n']
+
+
 # -- releasing the module -----------------------------------------------------
 
 def test_disconnect_stops_touching_the_module_entirely():

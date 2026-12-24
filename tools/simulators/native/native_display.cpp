@@ -157,6 +157,26 @@ void LCD_FillCircle(uint16_t x0, uint16_t y0, uint16_t r, uint16_t color) {
     fill_circle_px((int)x0, (int)y0, (int)r, rgb565_to_rgb888(color));
 }
 
+static inline uint32_t rgb888Blend(uint32_t bg, uint32_t fg, uint8_t cov);
+
+void LCD_FillCircleBlend(uint16_t x0, uint16_t y0, uint16_t r, uint16_t color, uint8_t alpha) {
+    if (alpha == 0) return;
+    uint32_t fg = rgb565_to_rgb888(color);
+    int cx = (int)x0, cy = (int)y0, rr = (int)r;
+    for (int dy = -rr; dy <= rr; dy++) {
+        int y = cy + dy;
+        if (y < 0 || y >= FB_H) continue;
+        int half = (int)sqrtf((float)(rr * rr - dy * dy));
+        int xa = cx - half, xb = cx + half;
+        if (xa < 0) xa = 0;
+        if (xb >= FB_W) xb = FB_W - 1;
+        for (int x = xa; x <= xb; x++) {
+            uint32_t& px = fb[y * FB_W + x];
+            px = (alpha >= 255) ? fg : rgb888Blend(px, fg, (uint8_t)((alpha * 15 + 127) / 255));
+        }
+    }
+}
+
 static void circle_outline_px(int cx, int cy, int r, uint32_t c) {
     int x = r, y = 0, err = 0;
     while (x >= y) {
@@ -466,6 +486,10 @@ void LCD_DrawChar(uint16_t x, uint16_t y, char c, uint16_t color, uint16_t bg, u
             uint8_t cov = alpha[g * W * H + row * W + col];
             if (cov == 0) {
                 if (bg != color) set_px((int)x + col, (int)y + row, bgc);
+            } else if (bg == color) {
+                int px = (int)x + col, py = (int)y + row;
+                uint32_t under = (px < FB_W && py < FB_H) ? fb[py * FB_W + px] : 0xFF000000u;
+                set_px(px, py, (cov == 15) ? fg : rgb888Blend(under, fg, cov));
             } else {
                 set_px((int)x + col, (int)y + row, (cov == 15) ? fg : rgb888Blend(bgc, fg, cov));
             }

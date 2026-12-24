@@ -281,8 +281,9 @@ const int NUM_LOADING_MESSAGES = 20;
 //         advancing an existing sequence (used by the simulator's stills)
 // The sequence is UI_BOOT_ANIM_MS long and ends with the "MX5 TELEMETRY /
 // READY" frame, which the caller then hands over to the boot wait.
+// Returns true when this call changed pixels and the caller should present.
 extern const unsigned long UI_BOOT_ANIM_MS;
-void ui_startupFrame(unsigned long t, bool seek = false);
+bool ui_startupFrame(unsigned long t, bool seek = false);
 
 // The wait that follows, until the first telemetry line (or PI_BOOT_COUNTDOWN
 // expiring). `totalEl` is milliseconds since power-on, not since the intro ended:

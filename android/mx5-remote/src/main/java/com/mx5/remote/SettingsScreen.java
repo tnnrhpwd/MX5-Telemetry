@@ -62,7 +62,7 @@ public class SettingsScreen extends Screen {
         left.addView(schemePicker(c, p, host));
         left.addView(sectionLabel(c, p, "DISPLAY AND SOUND"));
 
-        brightness = new SliderRow(c, p, "Brightness", 0, 100, 5, 80, "%", p.accent,
+        brightness = new SliderRow(c, p, "Brightness", 10, 100, 5, 80, "%", p.accent,
                 v -> push("brightness", v));
         volume = new SliderRow(c, p, "Volume", 0, 100, 5, 70, "%", p.accent,
                 v -> push("volume", v));
@@ -87,9 +87,9 @@ public class SettingsScreen extends Screen {
         left.addView(pillRow(c, p, "Demo mode", demoMode));
 
         left.addView(sectionGap(c, p, "SHIFT LIGHT"));
-        shiftRpm = new SliderRow(c, p, "Shift at", 3000, 8000, 100, 6500, " rpm", p.primary,
+        shiftRpm = new SliderRow(c, p, "Shift at", 4000, 7500, 100, 6500, " rpm", p.primary,
                 v -> push("shift_rpm", v));
-        redlineRpm = new SliderRow(c, p, "Redline", 4000, 9000, 100, 7200, " rpm", p.primary,
+        redlineRpm = new SliderRow(c, p, "Redline", 5000, 8000, 100, 7200, " rpm", p.primary,
                 v -> push("redline_rpm", v));
         left.addView(shiftRpm);
         left.addView(redlineRpm);

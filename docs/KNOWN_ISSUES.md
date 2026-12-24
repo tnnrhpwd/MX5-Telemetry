@@ -472,10 +472,11 @@ mode, and the ESP and phone agree.
 
 ## ISSUE-07 — Startup animation is plain
 
-**Status:** 🟡 **Rebuilt (2026-10-30), needs one pass on the panel.** The sequence now
+**Status:** 🟢 **Rebuilt (2026-10-30), framebuffer transport fixed (2026-12-24), needs one
+pass on the panel.** The sequence now
 lives in the shared UI core (`ui_startupFrame()` in `ui_core.cpp`) instead of `main.cpp`,
 so the native simulator plays the exact code the panel runs — every frame below was
-rendered by that simulator, not re-created in Python. It is 1.56 s long and still only
+rendered by that simulator, not re-created in Python. It is 22 s long and still only
 runs before the Pi link exists.
 
 Nine beats, all timed from one clock, paced to fill 22 s — most of the 30 s wait. The beats
@@ -497,8 +498,8 @@ where the screen is just sitting there waiting for the next thing.
 
 The first 17 s is a *film*: the particles, the flash, the waves, the sweeping ring, the badge
 and the lock pulse are all a closed form of `(time, index)`, and every frame repaints the
-backdrop and the whole effect — 25 fps while particles are on screen, 10 fps once only the
-sweep is moving. The settle and wordmark that follow are incremental deltas. The whole
+backdrop and the whole effect — 25 fps while particles are on screen, 20 fps once only the
+sweep and lock pulse are moving. The settle and wordmark that follow are incremental deltas. The whole
 sequence is deterministic (no `rand()`), so the panel and the simulator's stills agree.
 
 The theme is loaded from NVS *before* the animation, so the boot sequence is already in

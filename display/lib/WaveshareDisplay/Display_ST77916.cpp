@@ -15,6 +15,8 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_st77916.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #define LCD_OPCODE_WRITE_CMD        (0x02ULL)
 #define LCD_OPCODE_READ_CMD         (0x0BULL)
@@ -47,11 +49,57 @@ static bool static_buffer_initialized = false;
 // string glyph, each blit - is covered by construction.
 //
 // The buffer lives in PSRAM (360x360x2 = 253 KB) and is flushed through a
-// DMA-capable staging band, the same way LCD_DrawImage already works.
+// DMA-capable staging band, the same way LCD_DrawImage already works. Bands are
+// dirty-tracked, so a small incremental update only pushes the bands it touched.
 #define FB_FLUSH_BAND_BYTES 32768
+#define FB_BAND_ROWS (FB_FLUSH_BAND_BYTES / (LCD_WIDTH * (int)sizeof(uint16_t)))
+#define FB_BAND_COUNT ((LCD_HEIGHT + FB_BAND_ROWS - 1) / FB_BAND_ROWS)
 static uint16_t* fb_pixels = NULL;
 static uint16_t* fb_stage = NULL;
 static bool fb_active = false;
+static uint32_t fb_dirty_bands = 0;
+
+// The LCD SPI driver queues color transfers and returns; without an explicit
+// completion wait, callers reuse/free their staging buffers while DMA is still
+// reading them. That corrupts bands and produces exactly the tearing/flicker the
+// framebuffer is meant to remove. Every panel write now waits for the color-done
+// callback from the final chunk of the transfer.
+static SemaphoreHandle_t color_done_sem = NULL;
+
+static bool IRAM_ATTR lcd_color_done_cb(esp_lcd_panel_io_handle_t io,
+                                        esp_lcd_panel_io_event_data_t* edata,
+                                        void* user_ctx) {
+    (void)io;
+    (void)edata;
+    SemaphoreHandle_t sem = (SemaphoreHandle_t)user_ctx;
+    BaseType_t woken = pdFALSE;
+    if (sem) xSemaphoreGiveFromISR(sem, &woken);
+    return woken == pdTRUE;
+}
+
+static esp_err_t panel_hw_draw(int x0, int y0, int x1, int y1, const void* data) {
+    if (panel_handle == NULL) return ESP_ERR_INVALID_STATE;
+    if (color_done_sem) {
+        // Drop any stale completion from a transfer that already timed out.
+        xSemaphoreTake(color_done_sem, 0);
+    }
+    esp_err_t err = esp_lcd_panel_draw_bitmap(panel_handle, x0, y0, x1, y1, data);
+    if (err == ESP_OK && color_done_sem) {
+        if (xSemaphoreTake(color_done_sem, pdMS_TO_TICKS(500)) != pdTRUE) {
+            Serial.println("LCD: color DMA wait timed out");
+        }
+    }
+    return err;
+}
+
+static inline void fb_mark_dirty(int x0, int y0, int x1, int y1) {
+    if (x1 <= x0 || y1 <= y0) return;
+    int b0 = y0 / FB_BAND_ROWS;
+    int b1 = (y1 - 1) / FB_BAND_ROWS;
+    if (b0 < 0) b0 = 0;
+    if (b1 >= FB_BAND_COUNT) b1 = FB_BAND_COUNT - 1;
+    for (int b = b0; b <= b1; b++) fb_dirty_bands |= (1UL << b);
+}
 
 // Every primitive in this file funnels into this one call. In buffer mode the
 // same bytes the panel would have received are copied into the frame instead.
@@ -72,16 +120,17 @@ static inline void panel_blit(int x0, int y0, int x1, int y1, const void* data) 
             memcpy(fb_pixels + (size_t)y * LCD_WIDTH + dx0, srow,
                    (size_t)width * sizeof(uint16_t));
         }
+        fb_mark_dirty(dx0, dy0, dx1, dy1);
         return;
     }
-    esp_lcd_panel_draw_bitmap(panel_handle, x0, y0, x1, y1, data);
+    panel_hw_draw(x0, y0, x1, y1, data);
 }
 
 bool LCD_FramebufferEnable(void) {
     if (fb_active) return true;
     if (fb_pixels == NULL) {
         fb_pixels = (uint16_t*)heap_caps_malloc((size_t)LCD_WIDTH * LCD_HEIGHT * sizeof(uint16_t),
-                                                MALLOC_CAP_SPIRAM);
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (fb_pixels != NULL) {
             // A caller that paints only part of the screen would otherwise flush heap
             // garbage into the untouched area. The boot film repaints the backdrop on
@@ -91,28 +140,37 @@ bool LCD_FramebufferEnable(void) {
     }
     if (fb_pixels == NULL) return false;
     if (fb_stage == NULL) {
-        fb_stage = (uint16_t*)heap_caps_malloc(FB_FLUSH_BAND_BYTES, MALLOC_CAP_DMA);
+        fb_stage = (uint16_t*)heap_caps_malloc(FB_FLUSH_BAND_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     }
     if (fb_stage == NULL) return false;
 
     fb_active = true;
+    fb_dirty_bands = (1UL << FB_BAND_COUNT) - 1UL;
     return true;
 }
 
 void LCD_FramebufferDisable(void) {
     fb_active = false;
+    fb_dirty_bands = 0;
 }
 
 void LCD_Flush(void) {
     if (!fb_active || fb_pixels == NULL || fb_stage == NULL) return;
 
-    const int rowsPerBand = FB_FLUSH_BAND_BYTES / (LCD_WIDTH * (int)sizeof(uint16_t));
-    for (int y = 0; y < LCD_HEIGHT; y += rowsPerBand) {
-        int rows = rowsPerBand;
+    uint32_t pending = fb_dirty_bands;
+    if (pending == 0) return;
+    fb_dirty_bands = 0;
+
+    for (int band = 0; band < FB_BAND_COUNT; band++) {
+        if ((pending & (1UL << band)) == 0) continue;
+        int y = band * FB_BAND_ROWS;
+        int rows = FB_BAND_ROWS;
         if (y + rows > LCD_HEIGHT) rows = LCD_HEIGHT - y;
         memcpy(fb_stage, fb_pixels + (size_t)y * LCD_WIDTH,
                (size_t)rows * LCD_WIDTH * sizeof(uint16_t));
-        esp_lcd_panel_draw_bitmap(panel_handle, 0, y, LCD_WIDTH, y + rows, fb_stage);
+        if (panel_hw_draw(0, y, LCD_WIDTH, y + rows, fb_stage) != ESP_OK) {
+            fb_dirty_bands |= (1UL << band);
+        }
     }
 }
 
@@ -350,6 +408,13 @@ bool QSPI_Init(void) {
         return false;
     }
     Serial.println("QSPI_Init: SPI bus initialized successfully");
+
+    if (color_done_sem == NULL) {
+        color_done_sem = xSemaphoreCreateBinary();
+    }
+    if (color_done_sem == NULL) {
+        Serial.println("QSPI_Init: Failed to create color-done semaphore (panel writes will stay asynchronous)");
+    }
     
     // IO config for slow speed register read (5MHz)
     esp_lcd_panel_io_spi_config_t io_config = {
@@ -358,8 +423,8 @@ bool QSPI_Init(void) {
         .spi_mode = 0,                      
         .pclk_hz = 5 * 1000 * 1000,       // Slow for register read
         .trans_queue_depth = 10,            
-        .on_color_trans_done = NULL,                            
-        .user_ctx = NULL,                   
+        .on_color_trans_done = lcd_color_done_cb,                            
+        .user_ctx = color_done_sem,                   
         .lcd_cmd_bits = 32,                 
         .lcd_param_bits = 8,                
         .flags = {                          
@@ -536,6 +601,17 @@ void LCD_FillRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color
     if (x >= LCD_WIDTH || y >= LCD_HEIGHT) return;
     if (x + w > LCD_WIDTH) w = LCD_WIDTH - x;
     if (y + h > LCD_HEIGHT) h = LCD_HEIGHT - y;
+
+    if (fb_active && fb_pixels) {
+        const uint16_t swapped = ((color >> 8) & 0xFF) | ((color << 8) & 0xFF00);
+        uint16_t* first = fb_pixels + (size_t)y * LCD_WIDTH + x;
+        for (uint16_t col = 0; col < w; col++) first[col] = swapped;
+        for (uint16_t row = 1; row < h; row++) {
+            memcpy(first + (size_t)row * LCD_WIDTH, first, (size_t)w * sizeof(uint16_t));
+        }
+        fb_mark_dirty(x, y, x + w, y + h);
+        return;
+    }
     
     uint32_t size = w * h;
     uint16_t* buf = NULL;
@@ -587,6 +663,49 @@ void LCD_FillRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color
 
 static inline uint16_t lcd_swap16(uint16_t c) {
     return (uint16_t)(((c >> 8) & 0xFF) | ((c << 8) & 0xFF00));
+}
+
+static inline uint16_t rgb565Blend8(uint16_t bg, uint16_t fg, uint8_t a) {
+    if (a == 0) return bg;
+    if (a >= 255) return fg;
+    int br = (bg >> 11) & 0x1F, bgc = (bg >> 5) & 0x3F, bb = bg & 0x1F;
+    int fr = (fg >> 11) & 0x1F, fgc = (fg >> 5) & 0x3F, fb = fg & 0x1F;
+    int r = (br * (255 - a) + fr * a) / 255;
+    int g = (bgc * (255 - a) + fgc * a) / 255;
+    int b = (bb * (255 - a) + fb * a) / 255;
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+void LCD_FillCircleBlend(uint16_t x0, uint16_t y0, uint16_t r, uint16_t color, uint8_t alpha) {
+    if (alpha == 0 || panel_handle == NULL) return;
+    if (!fb_active || fb_pixels == NULL) {
+        // Without a framebuffer there is nothing to blend against. Only the
+        // near-opaque layers are safe to draw; skipping the rest avoids a dark
+        // or flat halo on the fallback path.
+        if (alpha > 200) LCD_FillCircle(x0, y0, r, color);
+        return;
+    }
+    int cx = (int)x0, cy = (int)y0, rr = (int)r;
+    int bx0 = cx - rr, by0 = cy - rr, bx1 = cx + rr + 1, by1 = cy + rr + 1;
+    if (bx0 < 0) bx0 = 0;
+    if (by0 < 0) by0 = 0;
+    if (bx1 > LCD_WIDTH) bx1 = LCD_WIDTH;
+    if (by1 > LCD_HEIGHT) by1 = LCD_HEIGHT;
+    if (bx1 <= bx0 || by1 <= by0) return;
+
+    for (int y = by0; y < by1; y++) {
+        int dy = y - cy;
+        int half = (int)sqrtf((float)(rr * rr - dy * dy));
+        int xa = cx - half, xb = cx + half;
+        if (xa < 0) xa = 0;
+        if (xb >= LCD_WIDTH) xb = LCD_WIDTH - 1;
+        uint16_t* row = fb_pixels + (size_t)y * LCD_WIDTH;
+        for (int x = xa; x <= xb; x++) {
+            uint16_t under = lcd_swap16(row[x]);
+            row[x] = lcd_swap16(rgb565Blend8(under, color, alpha));
+        }
+    }
+    fb_mark_dirty(bx0, by0, bx1, by1);
 }
 
 void LCD_DrawPixel(uint16_t x, uint16_t y, uint16_t color) {
@@ -1062,14 +1181,30 @@ void LCD_DrawChar(uint16_t x, uint16_t y, char c, uint16_t color, uint16_t bg, u
     if (x + cw > LCD_WIDTH)  cw = LCD_WIDTH - x;
     if (y + ch > LCD_HEIGHT) ch = LCD_HEIGHT - y;
 
-    // `bg == color` means "blend onto whatever is already on screen", which
-    // needs read-modify-write, so that case keeps the per-pixel path.
+    // `bg == color` means "blend onto whatever is already on screen". In buffer
+    // mode that is a true alpha composite against the composed backdrop, which
+    // keeps boot text floating cleanly over the textured carbon instead of
+    // stamping opaque glyph cells into it.
     if (bg == color) {
+        if (fb_active && fb_pixels) {
+            for (uint16_t row = 0; row < ch; row++) {
+                uint16_t* dst = fb_pixels + (size_t)(y + row) * LCD_WIDTH + x;
+                for (uint16_t col = 0; col < cw; col++) {
+                    uint8_t cov = alpha[g * W * H + row * W + col];
+                    if (cov == 0) continue;
+                    uint16_t under = lcd_swap16(dst[col]);
+                    uint16_t px = (cov == 15) ? color : rgb565Blend(under, color, cov);
+                    dst[col] = lcd_swap16(px);
+                }
+            }
+            fb_mark_dirty(x, y, x + cw, y + ch);
+            return;
+        }
         for (uint16_t row = 0; row < ch; row++) {
             for (uint16_t col = 0; col < cw; col++) {
                 uint8_t cov = alpha[g * W * H + row * W + col];
                 if (cov == 0) continue;
-                LCD_DrawPixel(x + col, y + row, (cov == 15) ? color : rgb565Blend(bg, color, cov));
+                LCD_DrawPixel(x + col, y + row, color);
             }
         }
         return;

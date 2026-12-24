@@ -91,6 +91,41 @@ def test_a_corrupt_or_wrong_type_setting_file_does_not_crash_startup():
         assert main.load_persisted_settings(path, main.Settings()) == []
 
 
+def test_out_of_range_persisted_settings_fall_back_to_defaults():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'settings.json')
+        with open(path, 'w') as f:
+            f.write('{"brightness": 255, "volume": -1, "shift_rpm": 6800, '
+                    '"tire_low_psi": 99, "coolant_warn_f": 999, '
+                    '"clutch_display_mode": 9}')
+        restored = main.Settings()
+        applied = main.load_persisted_settings(path, restored)
+        assert restored.brightness == 80
+        assert restored.volume == 70
+        assert restored.shift_rpm == 6800
+        assert restored.tire_low_psi == 28.0
+        assert restored.coolant_warn_f == 220
+        assert restored.clutch_display_mode == 0
+        assert 'shift_rpm' in applied
+        for key in ('brightness', 'volume', 'tire_low_psi', 'coolant_warn_f',
+                    'clutch_display_mode'):
+            assert key not in applied, key
+
+
+def test_invalid_esp32_settings_are_ignored_without_raising():
+    app = object.__new__(main.PiDisplayApp)
+    app.settings = main.Settings()
+    app._save_settings = lambda: None
+    app._on_esp32_setting_change('brightness', '999')
+    app._on_esp32_setting_change('volume', 'not-a-number')
+    assert app.settings.brightness == 80
+    assert app.settings.volume == 70
+    app._on_esp32_setting_change('brightness', '55')
+    app._on_esp32_setting_change('clutch_display_mode', '2')
+    assert app.settings.brightness == 55
+    assert app.settings.clutch_display_mode == 2
+
+
 def main_runner():
     tests = [(name, fn) for name, fn in sorted(globals().items())
              if name.startswith('test_') and callable(fn)]

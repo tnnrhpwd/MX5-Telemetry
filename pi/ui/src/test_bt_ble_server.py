@@ -195,6 +195,22 @@ def test_a_reply_that_cannot_be_sent_at_all_is_abandoned_quietly():
     assert host.sent == []
 
 
+def test_a_learned_notification_size_is_reused_for_the_next_reply():
+    """A phone left at MTU 23 must not pay the shrink dance on every poll."""
+    server = _server()
+    host = _Host(limit=20)
+    server._server = host
+    first = b'{"id":1,"ok":true,"data":{"rpm":3200}}\n'
+    asyncio.run(server._notify(first))
+    first_count = len(host.sent)
+    second = b'{"id":2,"ok":true,"data":{"rpm":3300}}\n'
+    asyncio.run(server._notify(second))
+    second_sent = host.sent[first_count:]
+    assert b''.join(second_sent) == second
+    assert second_sent and max(len(c) for c in second_sent) <= 20
+    assert server._tx_chunk == 20
+
+
 # -- runner -------------------------------------------------------------------
 
 def main():

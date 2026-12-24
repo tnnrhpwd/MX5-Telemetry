@@ -43,8 +43,8 @@ static void initDemoTelemetry();
 // sequence instead of jumping straight to a connected dashboard.
 // ---------------------------------------------------------------------------
 enum SimPhase {
-    PHASE_BOOT_ANIM = 0,   // 1.56 s startup sequence
-    PHASE_PI_WAIT,         // PI_BOOT_COUNTDOWN seconds with no link
+    PHASE_BOOT_ANIM = 0,   // UI_BOOT_ANIM_MS (22 s) startup sequence
+    PHASE_PI_WAIT,         // remainder of PI_BOOT_COUNTDOWN with no link
     PHASE_LIVE             // telemetry arriving
 };
 

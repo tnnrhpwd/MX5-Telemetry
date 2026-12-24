@@ -197,7 +197,14 @@ abstract class BtTransport implements LinkTransport {
      * the next transport could be tried.
      */
     protected final void notifyClosed() {
-        lines.offer("");
+        // Any queued replies belong to the dead connection; drop them so the waiter is
+        // not forced to skip a backlog before it sees the close sentinel.
+        synchronized (lineBytes) {
+            lineBytes.reset();
+            scanned = 0;
+            lines.clear();
+            lines.offer("");
+        }
     }
 
     private String receiveLine(long timeoutMs) throws IOException {

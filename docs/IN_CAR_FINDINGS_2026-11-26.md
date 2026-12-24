@@ -25,7 +25,7 @@ claim; "needs the car" is the one thing code cannot settle.
 |----|--------------|---------------------|---------------------|
 | [19](#issue-19--reverse-still-reads-as-gear-1) | Reverse is the sign of the speed, in one place on the Pi, with nothing allowed to override it (not the neutral bit); the display now also derives `R` from a negative speed, so a missing/misaligned flag can no longer leave a confident `1`. New `REV:` line in the journal on every state change. | `test_can_speed.py` 19/19, including a test that a negative speed beats a stuck neutral bit; a synthetic frame at `0x251C` (`−5 km/h`) runs the whole chain to `TEL:…,-5,-1,…,1`; the simulator renders `--reverse-sign` (speed −3, flag false, gear 1) **pixel-identical** to `--reverse` on Overview and RPM | whether the Pi and panel in the car are running this code — the `REV:` line prints the decoded speed, so one shift into R says so |
 | [20](#issue-20--gear-ladder-predicts-rpm-about-5-low) | Ladder table derived from `GEAR_RATIO`/`FINAL_DRIVE`/`TIRE_DIAMETER_IN` (24.3") instead of a hand-typed table that implied a 25.5" wheel | re-rendered ladder: 100 km/h now predicts 2971 rpm in 6th and 4183 in 4th, matching the derivation | the residual from the loaded rolling radius; `RPM_CALIBRATION` is the single number to set |
-| [21](#issue-21--startup-animation-flickers-all-through) | Boot animation composes each frame in a PSRAM frame buffer and flushes it in 8 bands, instead of ~500–700 panel writes per frame | firmware builds for `esp32s3_display`; the rect mapping (including clipping) is verified by an executable check | whether the flicker is gone, judged on the panel |
+| [21](#issue-21--startup-animation-flickers-all-through) | Boot animation composes each frame in a PSRAM frame buffer, pushes only dirty 32 KB bands, and waits for each QSPI transfer to finish before reusing its staging buffer. The frame buffer stays on through the boot wait, link-lost and transitions. Startup text blends over the backdrop, and glow beats use true alpha blending with no dark discs or blinking cores. | firmware builds for `esp32s3_display`; native simulator builds and renders the sequence; 276-frame scan confirms the centre core no longer drops out between beats | whether the flicker is gone, judged on the panel |
 | [22](#issue-22--dashboard-is-not-viewable-while-driving) | In-motion screen now blanks readings older than 3 s or reported not-live, instead of holding the last value for ever | code review; `can_connected` is the Pi's liveness flag | the tile itself still needs a Play internal track, or the HDMI route |
 | [23](#issue-23--led-strip-still-feels-laggy) | Nano serial 9600 → 115200 at both ends; `STATUS` now reports `PER=` (measured `0x201` period) and `LAG=` (worst loop iteration), both surfaced in `/api/telemetry`; predictor ceiling 40 → 60 ms | Nano firmware builds (53.5 % flash); the Pi's STATUS parser ignores unknown keys and the whole Pi suite passes | read `PER`/`LAG` on a drive — that picks the remaining fix |
 | [24](#issue-24--led-colours-are-washed-out-and-red-reads-pink) | The strip's ramp is the engine's ramp again — identical in all 12 schemes and both modes; the theme reaches it only as the dark-mode dim factor; shift light is red | `javac` + harness: 24/24 scheme/mode pairs checked for chroma floor, red redline, no white, red shift light; the `Color` bit-op refactor is asserted against Android's semantics. **Second pass:** two engine stops were still 23�24 % white and the bar measured 50 % saturation at 3300 rpm; re-measured at 100 % everywhere after the fix � see [the second pass](#second-pass-2026-11-26-after-the-fix-above-shipped) | a photo at ~6800 rpm |
@@ -342,7 +342,7 @@ All three surfaces agree within 1% and within 1% of the tachometer at a steady 3
 polished and impressive, maybe a cool animation. Currently the startup animation flickers
 constantly throughout the whole animation.”
 
-**Status:** 🟠 **Open.** Recurs [ISSUE-07](KNOWN_ISSUES.md#issue-07--startup-animation-is-plain),
+**Status:** 🟢 **Implemented (desk pass) — needs one panel pass.** Recurs [ISSUE-07](KNOWN_ISSUES.md#issue-07--startup-animation-is-plain),
 which rebuilt the sequence but only ever rendered it through the desktop simulator. The simulator
 cannot show this defect: it draws into a pixel buffer, while the panel is written **region by
 region, straight to GRAM**.
@@ -393,6 +393,43 @@ The panel is a 360×360 ST77916 over QSPI and the board has **OPI PSRAM enabled*
 4. **Measure, don't assume.** Print `micros()` deltas around `ui_startupFrame()` for the duration
    of the boot, and the number of `draw_bitmap` calls per frame, behind a `#ifdef`. Every future
    animation change gets judged against that instead of against the simulator.
+
+### Second root cause found in the desk pass
+
+The first framebuffer attempt (`af02e5f`) fixed the ~600-pixels-per-frame problem but still left
+visible corruption on the panel for four separate reasons:
+
+1. **The QSPI writer is asynchronous.** `esp_lcd_panel_draw_bitmap()` queues the color transfer
+   and returns; with `trans_queue_depth = 10` the driver will not wait until its pool fills.
+   `LCD_Flush()` copied all 8 bands into **one shared `fb_stage` buffer** and queued them back to
+   back, so each `memcpy` overwrote the bytes DMA was still sending. The direct drawing path had
+   the same bug: `LCD_FillRect()` freed its buffer, and `LCD_DrawImage()` reused its band buffer,
+   before the transfer completed. Every panel write now waits on the color-done callback from the
+   final chunk of the transfer (`panel_hw_draw()`), so staging buffers are safe to reuse.
+2. **`playStartupAnimation()` flushed every 1 ms**, even when `ui_startupFrame()` had not advanced
+   a frame. That re-sent the same 253 KB frame dozens of times a second and flooded the queue.
+   `ui_startupFrame()` now reports whether it changed pixels, and only then is `LCD_Flush()` called.
+3. **The framebuffer was switched off after the intro.** The boot wait and link-lost screens are
+   also full-screen repaints; they went straight to GRAM region-by-region and flickered at 8–10
+   fps. The framebuffer now stays enabled for the rest of the firmware, with dirty-band tracking
+   so ordinary partial updates only push the bands they touched.
+4. **Content-level glitches.** The opaque glow discs overwrote the carbon texture and early
+   particle trails with flat dark discs, and the breathing core was drawn before the particles, so
+   the implosion briefly punched a dark hole through the bright centre. Glows are now true
+   alpha-blended discs (`LCD_FillCircleBlend`), the core is composited after the stream and
+   overlaps the flash, and boot text blends onto the backdrop instead of stamping `COLOR_BG`
+   boxes over the carbon (the `bg == color` transparent-text path works in framebuffer mode).
+
+### Implemented approach
+
+1. **Compose into a PSRAM framebuffer** (360 × 360 × 2 = 259,200 bytes) and push it once per
+   frame in 32 KB bands → **at most 8 transactions per frame** instead of ~600. All the effects
+   in `bootFilm()` are closed-form functions of `(time, index)`, so they simply write bytes.
+2. **Push bands only where they changed** — `panel_blit` and the framebuffer fill paths mark the
+   bands they touch, and `LCD_Flush()` only sends those.
+3. **Wait for each transfer to complete** before reusing `fb_stage`; without this the band queue
+   corrupts the frame. TE gating was not needed once the staging race was removed.
+4. **Keep the framebuffer on** for the intro, the boot wait, link-lost and screen transitions.
 
 ### On “more polished and impressive”
 

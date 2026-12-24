@@ -109,6 +109,11 @@ class BleServer:
         # told apart from one belonging to a live request.
         self._last_write = 0.0
 
+        # Learned notification payload size. Nothing in bless reports the negotiated MTU;
+        # the first refusal teaches us the ceiling. Remember it so every poll does not
+        # repeat the failed 180/90/45/22-byte attempts on a phone left at MTU 23.
+        self._tx_chunk = chunk_bytes
+
     # -- diagnostics ---------------------------------------------------------
 
     def is_alive(self):
@@ -224,6 +229,7 @@ class BleServer:
         self._server.read_request_func = self._on_read
 
         self._replies = asyncio.Queue(maxsize=MAX_PENDING_REPLIES)
+        self._tx_chunk = self.chunk_bytes
         self._drain_task = self._loop.create_task(self._drain_replies())
 
         await self._server.add_new_service(SERVICE_UUID)
@@ -363,6 +369,7 @@ class BleServer:
             # A new session, which also means a new login: the fragment came from a
             # central that is no longer here.
             self.link.reset()
+            self._tx_chunk = self.chunk_bytes
 
         out = self.link.on_bytes(value)
         if out:
@@ -373,6 +380,7 @@ class BleServer:
             # A new central must authenticate again, since we cannot always tell when
             # one goes away.
             self.link.reset()
+            self._tx_chunk = self.chunk_bytes
 
     def _notify_soon(self, payload):
         """Queue a reply for the single writer task.
@@ -437,16 +445,30 @@ class BleServer:
         # 20-byte notifications, and one that negotiated 517 is happy with 180. Sending
         # 180 regardless works on most phones and fails completely on the ones that did
         # not negotiate, so a refusal halves the chunk instead of abandoning the reply.
-        chunk = max(MIN_CHUNK_BYTES, min(self.chunk_bytes, len(payload)))
+        chunk = max(MIN_CHUNK_BYTES, min(self._tx_chunk, len(payload)))
         sent = 0
+        retries = 0
+        max_retries = 2
         while sent < len(payload):
             part = payload[sent:sent + chunk]
             tx.value = part
             try:
                 self._server.update_value(SERVICE_UUID, TX_UUID)
             except Exception as e:
+                # BlueZ/D-Bus occasionally refuses a notification transiently even at
+                # the right size. Retry the same chunk a couple of times before
+                # concluding the MTU is too small and shrinking it.
+                if retries < max_retries:
+                    retries += 1
+                    logger.debug(
+                        "BLE: notification retry %d/%d (%s)",
+                        retries, max_retries, e)
+                    await asyncio.sleep(NOTIFY_PACING_SECONDS * 2)
+                    continue
+                retries = 0
                 if len(part) > MIN_CHUNK_BYTES:
                     chunk = max(MIN_CHUNK_BYTES, chunk // 2)
+                    self._tx_chunk = min(self._tx_chunk, chunk)
                     logger.warning(
                         "BLE: %d-byte notification refused (%s), retrying at %d",
                         len(part), e, chunk)
@@ -456,5 +478,6 @@ class BleServer:
                 return
             self._notifications += 1
             sent += len(part)
+            retries = 0
             # Yield so the stack actually flushes between chunks.
             await asyncio.sleep(NOTIFY_PACING_SECONDS)

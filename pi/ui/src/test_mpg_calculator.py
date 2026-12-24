@@ -285,6 +285,32 @@ def test_the_source_name_tells_the_truth():
     assert calc.average_mpg_source == 'maf'
 
 
+def test_wrongly_typed_fields_in_mpg_json_do_not_crash_startup():
+    tmpdir = tempfile.mkdtemp(prefix='mx5_mpg_test_')
+    with open(os.path.join(tmpdir, 'mpg_data.json'), 'w') as f:
+        json.dump({
+            'total_miles': 120.0,
+            'total_gallons': 'not-a-number',
+            'maf_fuel_gal': None,
+            'maf_distance_mi': [1, 2],
+            'maf_seconds': float('inf'),
+            'recent_mpg_values': 'not-a-list',
+            'recent_distances': {'bad': True},
+            'fuel_at_milestone': 'half',
+            'last_fuel_pct': '',
+            'session_distance': 'far',
+        }, f)
+
+    calc = MPGCalculator(data_dir=tmpdir, verbose=False)
+    calc.start()
+    assert calc._lifetime_miles == 120.0
+    assert calc._lifetime_gallons == 0.0
+    assert calc._maf_fuel_gal == 0.0
+    assert calc._recent_mpg_values == []
+    assert calc._fuel_at_milestone is None
+    assert calc.average_mpg_source == 'estimated'
+
+
 def test_reset_actually_clears_the_file():
     """The overwrite guard must not resurrect the totals a reset just cleared.
 

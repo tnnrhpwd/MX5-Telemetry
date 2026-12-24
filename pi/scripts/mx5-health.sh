@@ -39,6 +39,21 @@ detect_mode() {
 }
 MODE="$(detect_mode)"
 
+detect_bt_name() {
+    local pid env name
+    pid="$(systemctl show -p MainPID --value mx5-display.service 2>/dev/null | tr -d '[:space:]' || true)"
+    if [ -z "$pid" ] || [ "$pid" = "0" ]; then
+        pid="$(pgrep -f 'python.*main.py' 2>/dev/null | head -1 || true)"
+    fi
+    name=""
+    if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+        env="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null || true)"
+        name="$(printf '%s\n' "$env" | sed -n 's/^MX5_BT_NAME=//p' | head -1)"
+    fi
+    printf '%s' "${name:-MX5 Pi Link}"
+}
+BT_NAME="$(detect_bt_name)"
+
 check_active() {
     local unit="$1" label="$2" required="${3:-1}"
     if systemctl is-active --quiet "$unit" 2>/dev/null; then
@@ -91,10 +106,10 @@ if command -v bluetoothctl >/dev/null 2>&1; then
     else
         not_ready "Adapter device class is ${CLASS:-unknown}; mx5-bt-agent re-asserts 0x120103"
     fi
-    if printf '%s\n' "$BT_SHOW" | grep -qi 'MX5 Pi Link'; then
-        ok "Adapter name is MX5 Pi Link"
+    if printf '%s\n' "$BT_SHOW" | grep -qiF "$BT_NAME"; then
+        ok "Adapter name matches $BT_NAME"
     else
-        not_ready "Adapter name does not contain 'MX5 Pi Link'; mx5-bt-agent re-asserts it"
+        not_ready "Adapter name does not contain '$BT_NAME'; mx5-bt-agent re-asserts it"
     fi
 else
     not_ready "bluetoothctl not installed; cannot inspect the adapter"

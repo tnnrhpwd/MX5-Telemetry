@@ -600,11 +600,11 @@ const int BOOT_RING_R     = 150;
 const int BOOT_RING_SEGS  = 36;
 const int BOOT_RING_DOT_R = 6;
 const int BOOT_LOGO_PX    = 200;   // emblem disc; boot_logo.h is 200x200 (its content is a disc)
-const int BOOT_RULE_Y     = 286;
-const int BOOT_TITLE_Y    = 290;   // size 1, shared with the wait
-const int BOOT_STATE_Y    = 302;   // size 2: "READY", then the rotating message
-const int BOOT_SECS_Y     = 322;
-const int BOOT_RULE_MAX_W = 96;
+const int BOOT_RULE_Y     = 280;
+const int BOOT_TITLE_Y    = 286;   // size 2, shared with the wait
+const int BOOT_STATE_Y    = 304;   // size 2: "READY", then the rotating message
+const int BOOT_SECS_Y     = 324;
+const int BOOT_RULE_MAX_W = 120;
 
 const int BOOT_PARTICLES  = 120;
 
@@ -691,9 +691,30 @@ inline uint16_t mix565(uint16_t a, uint16_t b, float t) {
 // A "light" colour that works in both themes and in every scheme. On the dark
 // theme the burst is the accent lifted toward white; on a near-white page a white
 // core is invisible, so light mode uses the accent itself.
-inline uint16_t bootGlow(float alpha) {
-    uint16_t hot = themeDark ? mix565(MX5_ACCENT, MX5_WHITE, 0.55f) : MX5_ACCENT;
-    return mix565(COLOR_BG, hot, alpha);
+inline uint16_t bootHotColor() {
+    return themeDark ? mix565(MX5_ACCENT, MX5_WHITE, 0.55f) : MX5_ACCENT;
+}
+
+// A stepped radial bloom: alpha-blended concentric discs, dimmest at the rim
+// and brightest in the core. Blending (instead of opaque fills mixed with the
+// background colour) means the glow lights the carbon texture and the particle
+// field underneath instead of punching a flat dark disc through them.
+static void bootGlowDisc(int cx, int cy, int radius, float intensity) {
+    if (radius <= 0 || intensity <= 0.0f) return;
+    if (intensity > 1.0f) intensity = 1.0f;
+    uint16_t hot = bootHotColor();
+    const int layers = 16;
+    float accum = 0.0f;
+    for (int k = 0; k < layers; k++) {           // outermost first
+        int rr = radius * (layers - k) / layers;
+        float target = intensity * (float)(k + 1) / (float)layers;
+        float step = (1.0f - accum) > 0.0001f
+                   ? (target - accum) / (1.0f - accum) : 1.0f;
+        accum = target;
+        uint8_t alpha = (uint8_t)(step * 255.0f + 0.5f);
+        if (alpha == 0) continue;
+        LCD_FillCircleBlend((uint16_t)cx, (uint16_t)cy, (uint16_t)rr, hot, alpha);
+    }
 }
 
 struct BootAnimState {
@@ -816,8 +837,7 @@ static void bootFilm(unsigned long t) {
         float p = (float)t / (float)BOOT_T_IGNITE_END;
         float pulse = 0.5f + 0.5f * sinf(p * 4.0f * (float)PI - (float)PI * 0.5f);
         int r = 3 + (int)(2.0f * pulse);
-        LCD_FillCircle(CENTER_X, CENTER_Y, (uint16_t)(r + 9),
-                       bootGlow(0.10f + 0.14f * pulse));
+        bootGlowDisc(CENTER_X, CENTER_Y, r + 16, 0.22f + 0.22f * pulse);
         LCD_FillCircle(CENTER_X, CENTER_Y, (uint16_t)r, MX5_WHITE);
 
         // two rings running out from the core, 60 dots each, in the theme accent
@@ -841,27 +861,47 @@ static void bootFilm(unsigned long t) {
     if (t >= BOOT_T_PARTICLES && sec <= 9.4f) {
         const float born = smooth01(sec / 0.5f);
         const float s0 = (sec > 0.14f) ? sec - 0.14f : 0.0f;   // 140 ms of trail
-        for (int i = 0; i < BOOT_PARTICLES; i++) {
-            float x1, y1, tr1, x0, y0, tr0;
-            bootParticle(i, sec, &x1, &y1, &tr1);
-            bootParticle(i, s0, &x0, &y0, &tr0);
+        if (born > 0.02f) {
+            for (int i = 0; i < BOOT_PARTICLES; i++) {
+                float x1, y1, tr1, x0, y0, tr0;
+                bootParticle(i, sec, &x1, &y1, &tr1);
+                bootParticle(i, s0, &x0, &y0, &tr0);
 
-            // accent -> secondary seed across the run, hot near the core
-            uint16_t col = mix565(MX5_ACCENT, MX5_PURPLE, tr1);
-            if (tr1 < 0.25f) col = mix565(col, MX5_WHITE, 1.0f - tr1 / 0.25f);
+                // accent -> secondary seed across the run, hot near the core
+                uint16_t col = mix565(MX5_ACCENT, MX5_PURPLE, tr1);
+                if (tr1 < 0.25f) col = mix565(col, MX5_WHITE, 1.0f - tr1 / 0.25f);
 
-            for (int k = 0; k < 4; k++) {
-                float a = (float)k / 3.0f;                 // 0 = head, 1 = tail
-                float x = x1 + (x0 - x1) * a;
-                float y = y1 + (y0 - y1) * a;
-                float fade = (1.0f - 0.24f * (float)k) * born;
-                // dim toward the rim so the burst does not fight the bezel
-                fade *= 1.0f - 0.40f * tr1;
-                int r = (k == 0) ? 2 : 1;
-                LCD_FillCircle((uint16_t)(CENTER_X + (int)x), (uint16_t)(CENTER_Y + (int)y),
-                               (uint16_t)r, scaleColor(col, fade));
+                for (int k = 0; k < 4; k++) {
+                    float a = (float)k / 3.0f;                 // 0 = head, 1 = tail
+                    float x = x1 + (x0 - x1) * a;
+                    float y = y1 + (y0 - y1) * a;
+                    float fade = (1.0f - 0.24f * (float)k) * born;
+                    // dim toward the rim so the burst does not fight the bezel
+                    fade *= 1.0f - 0.40f * tr1;
+                    // Do not stamp near-black dots over the backdrop while the
+                    // stream is still fading in; they read as dirt, not light.
+                    if (fade < 0.06f) continue;
+                    int r = (k == 0) ? 2 : 1;
+                    LCD_FillCircle((uint16_t)(CENTER_X + (int)x), (uint16_t)(CENTER_Y + (int)y),
+                                   (uint16_t)r, scaleColor(col, fade));
+                }
             }
         }
+    }
+
+    // 2b. a quiet breathing core keeps the centre alive while the stream runs,
+    //     so the long particle beat never looks like an empty starfield. It is
+    //     drawn after the stream so early trail dots cannot darken it, and it
+    //     overlaps the flash build-up so the core never blinks off between beats.
+    if (t >= BOOT_T_IGNITE_END && t < BOOT_T_FLASH_PEAK) {
+        float u2 = (float)(t - BOOT_T_IGNITE_END) /
+                   (float)(BOOT_T_FLASH_PEAK - BOOT_T_IGNITE_END);
+        float fade = 1.0f - smooth01((u2 - 0.90f) / 0.10f);
+        float pulse = 0.5f + 0.5f * sinf((float)t / 1000.0f * 2.0f * (float)PI);
+        int radius = 13 + (int)(7.0f * pulse);
+        bootGlowDisc(CENTER_X, CENTER_Y, radius, (0.18f + 0.10f * pulse) * fade);
+        LCD_FillCircleBlend(CENTER_X, CENTER_Y, (uint16_t)(2 + (int)(2.0f * pulse)),
+                            bootHotColor(), (uint8_t)(fade * 255.0f + 0.5f));
     }
 
     // 3. impact: a bright core plus three shockwave rings running out through the
@@ -876,9 +916,10 @@ static void bootFilm(unsigned long t) {
         }
         f = smooth01(f);
 
-        // core
-        LCD_FillCircle(CENTER_X, CENTER_Y, (uint16_t)(14 + (int)(44.0f * f)),
-                       bootGlow(0.75f * f));
+        // core: a soft bloom with a hot centre rather than a flat disc
+        bootGlowDisc(CENTER_X, CENTER_Y, 14 + (int)(44.0f * f), 0.82f * f);
+        LCD_FillCircleBlend(CENTER_X, CENTER_Y, (uint16_t)(4 + (int)(10.0f * f)),
+                            bootHotColor(), (uint8_t)(0.92f * f * 255.0f + 0.5f));
 
         // three waves, each a little behind the last
         for (int w = 0; w < 3; w++) {
@@ -943,28 +984,34 @@ static void bootFilm(unsigned long t) {
     }
 }
 
-// Advance the animation to time `t`, drawing only what changed.
-void bootApply(unsigned long t) {
+// Advance the animation to time `t`, drawing only what changed. Returns true
+// when this call produced new pixels for the caller to present.
+bool bootApply(unsigned long t) {
+    bool drew = false;
     if (!bootState.awake) {
         bootState.awake = true;
         drawBackground();          // the film repaints it, but a seek may land past the film
+        drew = true;
     }
 
     // ---- film ----
     if (!bootState.filmDone) {
         if (t < BOOT_T_FILM_END) {
-            // 25 fps while particles and the impact are on screen; once only the
-            // sweep is moving, 10 fps is indistinguishable and saves the bus.
-            unsigned long frameMs = (t < BOOT_T_BADGE_END) ? BOOT_FILM_FRAME_MS : 100;
+            // 25 fps while particles and the impact are on screen; 20 fps once
+            // only the sweep and lock pulse are moving. With the framebuffer's
+            // dirty-band flush that is still a small slice of the QSPI budget.
+            unsigned long frameMs = (t < BOOT_T_BADGE_END) ? BOOT_FILM_FRAME_MS : 50;
             if (!bootState.filmAny || t - bootState.filmT >= frameMs) {
                 bootFilm(t);
                 bootState.filmT = t;
                 bootState.filmAny = true;
+                drew = true;
             }
-            return;
+            return drew;
         }
         bootFilm(BOOT_T_FILM_END - 1);   // land the end-of-film state before the tail
         bootState.filmDone = true;
+        drew = true;
     }
 
     // ---- ring settles back to unlit around the emblem ----
@@ -972,6 +1019,7 @@ void bootApply(unsigned long t) {
     while (bootState.settled < settleTarget) {
         bootRingDot(BOOT_RING_SEGS - 1 - bootState.settled, MX5_DARKGRAY);
         bootState.settled++;
+        drew = true;
     }
 
     // ---- accent rule and wordmark ----
@@ -982,17 +1030,23 @@ void bootApply(unsigned long t) {
                          (uint16_t)ruleTarget, 2, MX5_ACCENT);
         }
         bootState.ruleW = ruleTarget;
+        drew = true;
     }
     if (t >= BOOT_T_TITLE && !bootState.title) {
-        drawCentered(CENTER_X, BOOT_TITLE_Y, "MX5 TELEMETRY", MX5_WHITE, COLOR_BG, 1);
+        // bg == fg is the transparent-text sentinel: the glyph is blended onto
+        // the backdrop instead of leaving a solid box over the carbon texture.
+        drawCentered(CENTER_X, BOOT_TITLE_Y, "MX5 TELEMETRY", MX5_WHITE, MX5_WHITE, 2);
         bootState.title = true;
+        drew = true;
     }
     if (t >= BOOT_T_READY && !bootState.ready) {
         // Same slot and type size as the wait's rotating message, so the hand-off
         // from "READY" to the first loading message is a word swap, not a re-layout.
-        drawCentered(CENTER_X, BOOT_STATE_Y, "READY", MX5_CYAN, COLOR_BG, 2);
+        drawCentered(CENTER_X, BOOT_STATE_Y, "READY", MX5_CYAN, MX5_CYAN, 2);
         bootState.ready = true;
+        drew = true;
     }
+    return drew;
 }
 
 }  // namespace
@@ -1003,7 +1057,7 @@ void bootApply(unsigned long t) {
 // against it, and because the wait needs it to split the countdown.
 extern const unsigned long UI_BOOT_ANIM_MS = 22000;
 
-void ui_startupFrame(unsigned long t, bool seek) {
+bool ui_startupFrame(unsigned long t, bool seek) {
     if (seek || t < bootFrameT) {
         bootState.awake = false;      // force the backdrop, then replay forward
         bootState.filmAny = false;
@@ -1013,8 +1067,9 @@ void ui_startupFrame(unsigned long t, bool seek) {
         bootState.ruleW = 0;
         bootState.title = bootState.ready = false;
     }
-    bootApply(t);
+    bool drew = bootApply(t);
     bootFrameT = t;
+    return drew;
 }
 
 // ============================================================================
@@ -1063,20 +1118,20 @@ void ui_bootWaitFrame(unsigned long totalEl) {
 
     LCD_FillRect((uint16_t)(CENTER_X - BOOT_RULE_MAX_W / 2), (uint16_t)BOOT_RULE_Y,
                  (uint16_t)BOOT_RULE_MAX_W, 2, MX5_ACCENT);
-    drawCentered(CENTER_X, BOOT_TITLE_Y, "MX5 TELEMETRY", MX5_WHITE, COLOR_BG, 1);
+    drawCentered(CENTER_X, BOOT_TITLE_Y, "MX5 TELEMETRY", MX5_WHITE, MX5_WHITE, 2);
 
     // The rotating message is the hero of the wait: it is the only thing that
     // says what the car is waiting for, so it takes the slot and the type size
     // "READY" had at the end of the intro. A fixed rotation, not a random walk,
     // so replaying the wait looks the same on the panel and in the stills.
     int msg = (int)(el / 4000UL) % NUM_LOADING_MESSAGES;
-    drawCentered(CENTER_X, BOOT_STATE_Y, LOADING_MESSAGES[msg], MX5_CYAN, COLOR_BG, 2);
+    drawCentered(CENTER_X, BOOT_STATE_Y, LOADING_MESSAGES[msg], MX5_CYAN, MX5_CYAN, 2);
 
     int secs = PI_BOOT_COUNTDOWN - (int)(totalEl / 1000UL);
     if (secs < 0) secs = 0;
     char left[10];
     snprintf(left, sizeof(left), "%d SEC", secs);
-    drawCentered(CENTER_X, BOOT_SECS_Y, left, MX5_GRAY, COLOR_BG, 1);
+    drawCentered(CENTER_X, BOOT_SECS_Y, left, MX5_GRAY, MX5_GRAY, 1);
 }
 
 // ============================================================================
@@ -1151,8 +1206,8 @@ void ui_linkLostFrame() {
 
     LCD_FillRect((uint16_t)(CENTER_X - BOOT_RULE_MAX_W / 2), (uint16_t)BOOT_RULE_Y,
                  (uint16_t)BOOT_RULE_MAX_W, 2, MX5_ORANGE);
-    drawCentered(CENTER_X, BOOT_TITLE_Y, "WAITING FOR", MX5_GRAY, COLOR_BG, 1);
-    drawCentered(CENTER_X, BOOT_STATE_Y, "PI / CANBUS", MX5_ORANGE, COLOR_BG, 2);
+    drawCentered(CENTER_X, BOOT_TITLE_Y, "WAITING FOR", MX5_GRAY, MX5_GRAY, 2);
+    drawCentered(CENTER_X, BOOT_STATE_Y, "PI / CANBUS", MX5_ORANGE, MX5_ORANGE, 2);
 
     // How long it has been quiet. Under a minute reads as seconds; past that the
     // driver needs the minute count, because "412s" means nothing.
@@ -1160,7 +1215,7 @@ void ui_linkLostFrame() {
     unsigned long secs = since / 1000UL;
     if (secs < 60UL) snprintf(age, sizeof(age), "%lus", secs);
     else             snprintf(age, sizeof(age), "%lum %02lus", secs / 60UL, secs % 60UL);
-    drawCentered(CENTER_X, BOOT_SECS_Y, age, MX5_GRAY, COLOR_BG, 1);
+    drawCentered(CENTER_X, BOOT_SECS_Y, age, MX5_GRAY, MX5_GRAY, 1);
 }
 
 // ============================================================================
@@ -2636,6 +2691,7 @@ void handleSettingsTouch(int x, int y) {
                             else if (settings.brightness < 87) settings.brightness = 100;
                             else settings.brightness = 25;
                         }
+                        LCD_SetBacklight((uint8_t)settings.brightness);
                         sendSettingToPI("brightness", settings.brightness);
                         changed = true;
                     }
@@ -2687,14 +2743,14 @@ void handleSettingsTouch(int x, int y) {
 
                 case 6:
                     settings.tireLowPSI += 0.5;
-                    if (settings.tireLowPSI > 35.0) settings.tireLowPSI = 25.0;
+                    if (settings.tireLowPSI > 40.0) settings.tireLowPSI = 15.0;
                     sendSettingToPI("tire_low_psi", settings.tireLowPSI);
                     changed = true;
                     break;
 
                 case 7:
                     settings.coolantWarnF += 5;
-                    if (settings.coolantWarnF > 250) settings.coolantWarnF = 200;
+                    if (settings.coolantWarnF > 260) settings.coolantWarnF = 180;
                     sendSettingToPI("coolant_warn", settings.coolantWarnF);
                     changed = true;
                     break;

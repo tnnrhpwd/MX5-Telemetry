@@ -402,6 +402,9 @@ class SppServer:
             logger.debug("SPP could not set a read timeout on %s: %s", peer_address, e)
 
         peer = _Peer(conn, peer_address)
+        thread = threading.Thread(target=self._serve, args=(peer,),
+                                  name='spp-peer', daemon=True)
+        peer.thread = thread
         with self._peers_lock:
             joined = len(self._peers) < self.max_peers
             if not joined:
@@ -411,6 +414,13 @@ class SppServer:
                 joined = self._reap(force_one=True)
             if joined:
                 self._peers.add(peer)
+                try:
+                    # Started while the lock is held so another accept cannot see a
+                    # registered peer whose thread has not begun running yet and reap it.
+                    thread.start()
+                except RuntimeError:
+                    self._peers.discard(peer)
+                    joined = False
 
         if not joined:
             self._refused += 1
@@ -419,11 +429,6 @@ class SppServer:
                 self._peer_count(), peer_address)
             peer.close()
             return
-
-        thread = threading.Thread(target=self._serve, args=(peer,),
-                                  name='spp-peer', daemon=True)
-        peer.thread = thread
-        thread.start()
 
     def _reap(self, force_one=False):
         """Drop finished peers, and optionally close the longest-idle one.

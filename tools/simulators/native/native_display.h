@@ -41,6 +41,7 @@ void LCD_FillRoundRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t 
 void LCD_DrawRoundRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t r, uint16_t color);
 void LCD_DrawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, uint16_t color);
 void LCD_FillCircle(uint16_t x0, uint16_t y0, uint16_t r, uint16_t color);
+void LCD_FillCircleBlend(uint16_t x0, uint16_t y0, uint16_t r, uint16_t color, uint8_t alpha);
 void LCD_DrawCircle(uint16_t x0, uint16_t y0, uint16_t r, uint16_t color);
 
 // Text drawing

@@ -34,6 +34,19 @@ def test_led_command_without_json_returns_400_not_415():
     assert app.led_commands == []
 
 
+def test_non_object_json_body_returns_400_instead_of_crashing():
+    app, client = _client()
+    response = client.post('/api/settings/update', headers=AUTH, json=['brightness', 50])
+    assert response.status_code == 400, response.status_code
+    payload = response.get_json()
+    assert payload['success'] is False
+    assert app.settings.brightness == 80
+
+    response = client.post('/api/led/command', headers=AUTH, json=['SELFTEST'])
+    assert response.status_code == 400, response.status_code
+    assert app.led_commands == []
+
+
 def test_led_command_with_json_still_works():
     app, client = _client()
     response = client.post('/api/led/command', headers=AUTH,
@@ -60,6 +73,37 @@ def test_invalid_numeric_setting_via_link_service_is_400():
     assert status == 400
     assert payload['success'] is False
     assert app.settings.volume == 70
+
+
+def test_out_of_range_settings_are_refused_and_left_unchanged():
+    app = FakeDisplayApp()
+    service = LinkService(app)
+    before = vars(app.settings).copy()
+    rejected = [
+        ('brightness', 9), ('brightness', 101), ('volume', -1), ('volume', 101),
+        ('shift_rpm', 3999), ('redline_rpm', 8001),
+        ('tire_low_psi', 14.9), ('tire_high_psi', 55.1),
+        ('coolant_warn', 179), ('clutch_display_mode', 4),
+    ]
+    for name, value in rejected:
+        payload, status = service.update_setting(name, value)
+        assert status == 400, (name, value, status)
+        assert payload['success'] is False
+    assert vars(app.settings) == before
+
+
+def test_boundary_setting_values_are_accepted():
+    app = FakeDisplayApp()
+    service = LinkService(app)
+    accepted = [
+        ('brightness', 10), ('brightness', 100), ('shift_rpm', 4000),
+        ('shift_rpm', 7500), ('redline_rpm', 8000), ('tire_low_psi', 15),
+        ('tire_high_psi', 55), ('coolant_warn', 260), ('clutch_display_mode', 3),
+    ]
+    for name, value in accepted:
+        payload, status = service.update_setting(name, value)
+        assert status == 200, (name, value, status, payload)
+        assert payload['success'] is True
 
 
 def test_unexpected_setting_failure_is_still_an_internal_error():
