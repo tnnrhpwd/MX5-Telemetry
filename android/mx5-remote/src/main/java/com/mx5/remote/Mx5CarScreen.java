@@ -10,10 +10,13 @@ import androidx.annotation.NonNull;
 import androidx.car.app.CarContext;
 import androidx.car.app.Screen;
 import androidx.car.app.model.Action;
-import androidx.car.app.model.Pane;
-import androidx.car.app.model.PaneTemplate;
-import androidx.car.app.model.Row;
+import androidx.car.app.model.CarIcon;
+import androidx.car.app.model.GridItem;
+import androidx.car.app.model.GridTemplate;
+import androidx.car.app.model.Header;
+import androidx.car.app.model.ItemList;
 import androidx.car.app.model.Template;
+import androidx.core.graphics.drawable.IconCompat;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
 
@@ -171,11 +174,23 @@ public class Mx5CarScreen extends Screen {
     public Template onGetTemplate() {
         final Telemetry newest = latest;
         // Only show a reading while it is both recent and reported live by the Pi. Six
-        // rows of "--" say "no data" honestly; a stale 42 mph says "you are doing 42".
+        // tiles of "--" say "no data" honestly; a stale 42 mph says "you are doing 42".
         final boolean stale = newest == null
                 || !newest.canConnected
                 || SystemClock.elapsedRealtime() - lastFreshMs > STALE_MS;
         final Telemetry t = stale ? null : newest;
+
+        // Before the first reading there is nothing to show. The host's progress indicator
+        // is only right then: a lost link later shows "--" in the tiles below, because
+        // six tiles of dashes is a statement and a spinner for ever is not. A loading grid
+        // must carry no list - GridTemplate.Builder.build() throws otherwise, the same
+        // way the old loading Pane did.
+        if (newest == null) {
+            return new GridTemplate.Builder()
+                    .setHeader(header("MX5"))
+                    .setLoading(true)
+                    .build();
+        }
 
         // Re-read every time rather than caching at session start: the units toggle
         // lives on the phone, and a stale copy here would show mph until the car
@@ -183,29 +198,43 @@ public class Mx5CarScreen extends Screen {
         boolean mph = prefs.getBoolean("use_mph", true);
         String unit = mph ? "mph" : "km/h";
 
-        Pane.Builder pane = new Pane.Builder();
-        if (newest == null) {
-            // Before the first reading there is nothing to show. The host's progress
-            // indicator is only right then: a lost link later shows "--" in the rows
-            // below, because six rows of dashes is a statement and a spinner for ever is
-            // not. A loading pane must be empty - Pane.Builder.build() throws
-            // IllegalStateException when it carries rows, which crashed the session
-            // before the first poll had returned.
-            pane.setLoading(true);
-        } else {
-            pane.addRow(row(value(t == null ? null : t.speedForDisplay(mph) + " " + unit),
-                            "Speed"))
-                .addRow(row(value(t == null ? null : String.valueOf(t.rpm)), "RPM"))
-                .addRow(row(value(t == null ? null : t.gearText()), "Gear"))
-                .addRow(row(value(t == null ? null : t.coolantTempF + " \u00b0F"), "Coolant"))
-                .addRow(row(value(t == null ? null : Math.round(t.fuelLevelPercent) + "%"), "Fuel"))
-                .addRow(row(value(t == null ? null : t.rangeMiles + " mi"), "Range"));
+        // A grid of tiles rather than a list of rows: value large on the tile, label under
+        // it and an icon to find it at a glance. Tapping the speed tile switches the
+        // units, which is the one thing on this screen worth touching while parked.
+        final boolean mphNow = mph;
+        GridItem speedTile = tile(R.drawable.ic_tile_speed,
+                value(t == null ? null : t.speedForDisplay(mphNow) + " " + unit), "Speed");
+        if (t != null) {
+            speedTile = new GridItem.Builder()
+                    .setTitle(t.speedForDisplay(mphNow) + " " + unit)
+                    .setText("Speed")
+                    .setImage(icon(R.drawable.ic_tile_speed), GridItem.IMAGE_TYPE_ICON)
+                    .setOnClickListener(() -> {
+                        prefs.edit().putBoolean("use_mph", !mphNow).apply();
+                        invalidate();
+                    })
+                    .build();
         }
-        Pane built = pane.build();
+        ItemList tiles = new ItemList.Builder()
+                .addItem(speedTile)
+                .addItem(tile(R.drawable.ic_tile_rpm,
+                        value(t == null ? null : String.valueOf(t.rpm)), "RPM"))
+                .addItem(tile(R.drawable.ic_tile_gear,
+                        value(t == null ? null : t.gearText()), "Gear"))
+                .addItem(tile(R.drawable.ic_tile_coolant,
+                        value(t == null ? null : t.coolantTempF + " \u00b0F"), "Coolant"))
+                .addItem(tile(R.drawable.ic_tile_fuel,
+                        value(t == null ? null : Math.round(t.fuelLevelPercent) + "%"), "Fuel"))
+                .addItem(tile(R.drawable.ic_tile_range,
+                        value(t == null ? null : t.rangeMiles + " mi"), "Range"))
+                .build();
 
-        return new PaneTemplate.Builder(built)
-                .setTitle("MX5")
-                .setHeaderAction(Action.APP_ICON)
+        // The header carries the link state: a dash-filled grid with no explanation reads
+        // as a broken app, while "offline" says the Pi link is the one missing.
+        return new GridTemplate.Builder()
+                .setHeader(header(t == null ? "MX5 \u00b7 offline" : "MX5"))
+                .setSingleList(tiles)
+                .setItemSize(GridTemplate.ITEM_SIZE_MEDIUM)
                 .build();
     }
 
@@ -213,11 +242,24 @@ public class Mx5CarScreen extends Screen {
         return v == null ? "--" : v;
     }
 
-    /** Value first, label second: the host draws the title large. */
-    private static Row row(String value, String label) {
-        return new Row.Builder()
+    private Header header(String title) {
+        return new Header.Builder()
+                .setTitle(title)
+                .setStartHeaderAction(Action.APP_ICON)
+                .build();
+    }
+
+    private CarIcon icon(int res) {
+        return new CarIcon.Builder(
+                IconCompat.createWithResource(getCarContext(), res)).build();
+    }
+
+    /** One dashboard tile: an icon, the reading large, and what it is. */
+    private GridItem tile(int iconRes, String value, String label) {
+        return new GridItem.Builder()
                 .setTitle(value)
-                .addText(label)
+                .setText(label)
+                .setImage(icon(iconRes), GridItem.IMAGE_TYPE_ICON)
                 .build();
     }
 }

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fuel tile icon: a fuel pump. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+        android:width="24dp"
+        android:height="24dp"
+        android:viewportWidth="24"
+        android:viewportHeight="24">
+    <path android:pathData="M5,20 V6.5 A1.5,1.5 0 0 1 6.5,5 H11.5 A1.5,1.5 0 0 1 13,6.5 V20"
+          android:strokeColor="#FFFFFFFF"
+          android:strokeWidth="1.8"
+          android:strokeLineCap="round"
+          android:fillColor="#00000000" />
+    <path android:pathData="M4.2,20 H13.8"
+          android:strokeColor="#FFFFFFFF"
+          android:strokeWidth="1.8"
+          android:strokeLineCap="round" />
+    <path android:pathData="M7.4,8.2 h3.2 v3 h-3.2 z"
+          android:fillColor="#FFFFFFFF" />
+    <path android:pathData="M13,9.2 h2.1 a1.4,1.4 0 0 1 1.4,1.4 V16.2 a1,1 0 1 0 2,0 V10.2 L16.9,8.6"
+          android:strokeColor="#FFFFFFFF"
+          android:strokeWidth="1.8"
+          android:strokeLineCap="round"
+          android:fillColor="#00000000" />
+</vector>

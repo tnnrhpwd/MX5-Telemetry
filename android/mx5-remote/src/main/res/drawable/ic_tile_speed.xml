@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Speed tile icon: the RPM gauge from the app mark, 270 degrees from bottom-left to
+     bottom-right, with the needle at full right. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+        android:width="24dp"
+        android:height="24dp"
+        android:viewportWidth="24"
+        android:viewportHeight="24">
+    <path android:pathData="M6.2,18.3 A8.2,8.2 0 1 1 17.8,18.3"
+          android:strokeColor="#FFFFFFFF"
+          android:strokeWidth="2"
+          android:strokeLineCap="round"
+          android:fillColor="#00000000" />
+    <path android:pathData="M12,12.5 L15.8,8.7"
+          android:strokeColor="#FFFFFFFF"
+          android:strokeWidth="2"
+          android:strokeLineCap="round" />
+    <path android:pathData="M12,12.5 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0"
+          android:fillColor="#FFFFFFFF" />
+</vector>

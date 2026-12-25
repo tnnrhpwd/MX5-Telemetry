@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gear tile icon: the H-pattern shift gate seen from above, knob at the bottom. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+        android:width="24dp"
+        android:height="24dp"
+        android:viewportWidth="24"
+        android:viewportHeight="24">
+    <path android:pathData="M6.5,6.5 H17.5"
+          android:strokeColor="#FFFFFFFF"
+          android:strokeWidth="2"
+          android:strokeLineCap="round" />
+    <path android:pathData="M6.5,6.5 V13.6"
+          android:strokeColor="#FFFFFFFF"
+          android:strokeWidth="2"
+          android:strokeLineCap="round" />
+    <path android:pathData="M12,6.5 V13.6"
+          android:strokeColor="#FFFFFFFF"
+          android:strokeWidth="2"
+          android:strokeLineCap="round" />
+    <path android:pathData="M17.5,6.5 V13.6"
+          android:strokeColor="#FFFFFFFF"
+          android:strokeWidth="2"
+          android:strokeLineCap="round" />
+    <path android:pathData="M12,16 m-2.5,0 a2.5,2.5 0 1,0 5,0 a2.5,2.5 0 1,0 -5,0"
+          android:fillColor="#FFFFFFFF" />
+</vector>
