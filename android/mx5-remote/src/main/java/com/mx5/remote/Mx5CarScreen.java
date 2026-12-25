@@ -183,21 +183,27 @@ public class Mx5CarScreen extends Screen {
         boolean mph = prefs.getBoolean("use_mph", true);
         String unit = mph ? "mph" : "km/h";
 
-        Pane pane = new Pane.Builder()
-                .addRow(row(value(t == null ? null : t.speedForDisplay(mph) + " " + unit),
-                           "Speed"))
+        Pane.Builder pane = new Pane.Builder();
+        if (newest == null) {
+            // Before the first reading there is nothing to show. The host's progress
+            // indicator is only right then: a lost link later shows "--" in the rows
+            // below, because six rows of dashes is a statement and a spinner for ever is
+            // not. A loading pane must be empty - Pane.Builder.build() throws
+            // IllegalStateException when it carries rows, which crashed the session
+            // before the first poll had returned.
+            pane.setLoading(true);
+        } else {
+            pane.addRow(row(value(t == null ? null : t.speedForDisplay(mph) + " " + unit),
+                            "Speed"))
                 .addRow(row(value(t == null ? null : String.valueOf(t.rpm)), "RPM"))
                 .addRow(row(value(t == null ? null : t.gearText()), "Gear"))
                 .addRow(row(value(t == null ? null : t.coolantTempF + " \u00b0F"), "Coolant"))
                 .addRow(row(value(t == null ? null : Math.round(t.fuelLevelPercent) + "%"), "Fuel"))
-                .addRow(row(value(t == null ? null : t.rangeMiles + " mi"), "Range"))
-                // The host's progress indicator is only right before the *first* reading.
-                // After that, a lost link shows "--": six rows of dashes is a statement,
-                // a spinner for ever is not.
-                .setLoading(newest == null)
-                .build();
+                .addRow(row(value(t == null ? null : t.rangeMiles + " mi"), "Range"));
+        }
+        Pane built = pane.build();
 
-        return new PaneTemplate.Builder(pane)
+        return new PaneTemplate.Builder(built)
                 .setTitle("MX5")
                 .setHeaderAction(Action.APP_ICON)
                 .build();
