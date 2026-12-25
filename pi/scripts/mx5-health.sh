@@ -101,7 +101,10 @@ if command -v bluetoothctl >/dev/null 2>&1; then
         warn "Bluetooth adapter is not discoverable (bluetoothctl discoverable on)"
     fi
     CLASS="$(printf '%s\n' "$BT_SHOW" | sed -n 's/^[[:space:]]*Class: //p' | head -1)"
-    if printf '%s' "$CLASS" | grep -qi '0x120103'; then
+    # bluetoothctl prints the class as a full 32-bit hex value (0x00120103), so compare
+    # numerically instead of matching the 6-digit text.
+    CLASS_DEC="$(printf '%d' "$CLASS" 2>/dev/null || true)"
+    if [ -n "$CLASS_DEC" ] && [ "$CLASS_DEC" -eq $(( 0x120103 )) ]; then
         ok "Adapter device class is 0x120103"
     else
         not_ready "Adapter device class is ${CLASS:-unknown}; mx5-bt-agent re-asserts 0x120103"
