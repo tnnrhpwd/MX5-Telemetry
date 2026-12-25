@@ -611,6 +611,12 @@ void handleSerialCommands() {
                     // that no command ever asked for.
                     RampStop staged[RAMP_STOP_COUNT];
                     uint8_t count = 0;
+                    // True only while the line ends exactly at a stop boundary. A payload
+                    // cut short (a dropped byte on the serial link) used to be accepted as
+                    // the stops that happened to arrive first: the six-stop ramp became a
+                    // legal two-stop table ending at 1400 rpm, which capped the strip at
+                    // 1400 and coloured it from the wrong stops.
+                    bool complete = false;
                     char* p = cmdBuffer + 5;
                     while (*p && count < RAMP_STOP_COUNT) {
                         uint16_t rpm = 0;
@@ -636,9 +642,16 @@ void handleSerialCommands() {
                         staged[count].g = (uint8_t)(rgb >> 8);
                         staged[count].b = (uint8_t)rgb;
                         count++;
-                        if (*p == ',') { p++; } else { break; }
+                        if (*p == ',') {
+                            p++;
+                            complete = (*p == '\0');
+                        } else {
+                            complete = (*p == '\0');
+                            break;
+                        }
                     }
-                    if (count >= 2) {
+                    if (count >= RAMP_STOP_COUNT && *p != '\0') complete = false;
+                    if (complete && count >= 2) {
                         for (uint8_t i = 0; i < count; i++) {
                             rampStops[i] = staged[i];
                         }

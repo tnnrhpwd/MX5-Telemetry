@@ -249,11 +249,13 @@ feeds them the exact payloads the app now produces — uppercase hex, six stops,
 shift color — for all 12 schemes in both modes. **48 payloads, 48 replies**, each parsed back
 to the table the app intended, with "full" landing on the last stop.
 
-It also checks the negative direction: a one-stop ramp, a truncated color, a trailing comma
-and a truncated `scol=` must leave the live table *and* the shift color exactly as they were.
-They now do — the parser stages the rows and only copies them in once the whole line is
-accepted, because writing straight into `rampStops[]` used to leave a rejected command half
-applied.
+It also checks the negative direction: a one-stop ramp, a truncated color, a trailing comma,
+a payload cut mid-way through a stop, a seventh stop and a truncated `scol=` must leave the
+live table *and* the shift color exactly as they were. They now do — the parser stages the
+rows and only copies them in once the whole line is accepted, because writing straight into
+`rampStops[]` used to leave a rejected command half applied. A line that stops after two
+complete stops used to be accepted as a legal two-stop table, which is how a clipped six-stop
+ramp capped the strip at 1400 rpm and coloured it from the wrong stops.
 
 Proven not vacuous the same way: deleting the `'A'`–`'F'` branch from the firmware — so the
 app's uppercase hex stops parsing — makes every one of the 48 fail with the strip's old table

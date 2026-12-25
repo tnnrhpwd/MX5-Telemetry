@@ -248,6 +248,12 @@ def check_rejects(boot_table: str) -> List[str]:
         ("RAMP:0:2ecccc", "a one-stop ramp"),
         ("RAMP:0:2ecc", "a truncated color"),
         ("RAMP:0:2ecccc,", "a trailing comma with no second stop"),
+        # A burst that lost its tail after the second stop used to parse as a valid
+        # two-stop table ending at 1400 rpm - the strip silently capped itself at 1400 and
+        # coloured from the wrong stops.
+        ("RAMP:0:2ecccc,1400:2ecccc,2800:00", "a payload cut mid-way through the third stop"),
+        ("RAMP:0:2ecccc,1400:2ecccc,2800:2ecccc,4500:2ecccc,5800:2ecccc,6800:2ecccc,8000:2ecccc",
+         "a seventh stop"),
         ("CFG:scol=6ddb", "a truncated shift color"),
     ]
     lines = [command for command, _why in cases]
