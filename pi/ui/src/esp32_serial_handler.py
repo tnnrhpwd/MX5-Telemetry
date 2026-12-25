@@ -26,13 +26,16 @@ Protocol (ESP32 -> Pi):
     OK:SCREEN_X\n            - Confirmation of screen change
 
 Protocol (Pi -> ESP32):
-    TEL:rpm,speed,gear,throttle,coolant,oil,fuel,engine,gear_est,clutch,avg_mpg,range_miles,gear_color,voltage,inst_mpg,reverse,brake,inst_mpg_valid
-        Example: TEL:3500,65,3,45,185,1,72,1,0,0,28.5,156,0,13.8,31.0,0,0,1
+    TEL:rpm,speed,gear,throttle,coolant,oil,fuel,engine,gear_est,clutch,avg_mpg,range_miles,gear_color,voltage,inst_mpg,reverse,brake,inst_mpg_valid,can_live
+        Example: TEL:3500,65,3,45,185,1,72,1,0,0,28.5,156,0,13.8,31.0,0,0,1,1
         Fields: RPM, speed(km/h, signed - negative while reversing), gear
                 (-1=R, 0=N, 1-6), throttle%, coolant°F, oil_ok(0/1), fuel%,
                 engine_on(0/1), gear_estimated(0/1), clutch(0/1), average_mpg,
                 estimated_range_miles, gear_color, voltage, instant_mpg,
-                reverse(0/1), brake%, instant_mpg_valid(0/1)
+                reverse(0/1), brake%, instant_mpg_valid(0/1), can_live(0/1)
+        can_live (field 19) is 1 while the CAN bus is delivering frames (demo mode
+                counts). The ESP32's boot screen stays in the startup animation until
+                it sees 1 - the link being up is not the same as the car having data.
     SCREEN:0\n                        - Change to screen 0 (Overview)
     SCREEN:1\n                        - Change to screen 1 (RPM)
     LEFT\n                            - Next screen
@@ -103,7 +106,11 @@ def format_telemetry_line(t) -> str:
     msg += f"{color_map.get(t.gear_color, 0)},{t.voltage:.1f},{t.instant_mpg:.1f}"
     msg += f",{1 if t.is_in_reverse else 0}"
     msg += f",{t.brake_percent:.0f}"
-    msg += f",{1 if t.instant_mpg_valid else 0}\n"
+    msg += f",{1 if t.instant_mpg_valid else 0}"
+    # Field 19: the CAN bus is delivering frames. The ESP32's boot screen stays in the
+    # animation until this is 1 - the Pi link being up is not the same as the car having
+    # data, and leaving the animation on the first TEL: showed a panel full of "--".
+    msg += f",{1 if getattr(t, 'can_live', False) else 0}\n"
     return msg
 
 

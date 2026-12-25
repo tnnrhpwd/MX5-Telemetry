@@ -236,6 +236,9 @@ class TelemetryData:
     # 'maf', 'fuel_gauge' or 'estimated' (the EPA figure, no measurement yet)
     average_mpg_source: str = 'estimated'
     range_miles: int = 0
+    # True while the CAN bus is delivering frames (or demo mode stands in for it).
+    # The ESP32's boot screen waits for this, not for the link being up.
+    can_live: bool = False
     
     # Diagnostics data
     check_engine_light: bool = False
@@ -1718,6 +1721,15 @@ class PiDisplayApp:
             # Update lap timer if running (independent of demo mode)
             if self.lap_timer_running:
                 self.telemetry.lap_time_ms = int(time.time() * 1000 - self.lap_timer_start_time)
+
+            # Is the CAN bus actually talking? The round display's boot screen waits for
+            # this (field 19 of the TEL: line) rather than for the Pi link being up: the
+            # Pi starts streaming zeros seconds before the first 0x201 lands, and leaving
+            # the animation then is what put a dashboard of "--" on the panel. Demo mode
+            # counts as live - it is the bench's stand-in for the bus.
+            self.telemetry.can_live = bool(
+                self.settings.demo_mode
+                or (self.can_handler and self.can_handler.is_receiving_data()))
             
             # Forward telemetry to ESP32 at a fixed 30 Hz, independent of frame rate.
             #

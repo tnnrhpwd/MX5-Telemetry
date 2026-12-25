@@ -259,7 +259,7 @@ def test_both_displays_get_the_value_and_the_validity_flag():
     """
     t = FakeTelemetry(instant_mpg=34.3, instant_mpg_valid=True)
     fields = format_telemetry_line(t).strip().split(':')[1].split(',')
-    assert len(fields) == 18
+    assert len(fields) == 19
     assert fields[14] == '34.3'
     assert fields[17] == '1'
 

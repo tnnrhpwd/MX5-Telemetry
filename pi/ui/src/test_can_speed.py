@@ -132,10 +132,21 @@ def test_negative_speed_means_reverse_only_while_in_gear():
 def test_reverse_speed_survives_to_the_wire():
     t = FakeTelemetry(speed_kmh=-3, gear=-1, is_in_reverse=True)
     fields = format_telemetry_line(t).strip().split(':')[1].split(',')
-    assert len(fields) == 18, "field count is a contract with display/src/main.cpp"
+    assert len(fields) == 19, "field count is a contract with display/src/main.cpp"
     assert fields[1] == '-3', "the ESP32 must receive the signed speed"
     assert fields[2] == '-1', "gear -1 is what draws the R"
     assert fields[15] == '1', "the explicit reverse flag still travels"
+
+
+def test_the_can_live_flag_is_the_last_field():
+    """Field 19: the ESP32's boot screen waits for the bus, not for the Pi link."""
+    off = FakeTelemetry(can_live=False)
+    on = FakeTelemetry(can_live=True)
+    assert format_telemetry_line(off).strip().split(',')[-1] == '0'
+    assert format_telemetry_line(on).strip().split(',')[-1] == '1'
+    # A stand-in without the attribute still produces a well-formed 19-field line.
+    plain = FakeTelemetry()
+    assert len(format_telemetry_line(plain).strip().split(':')[1].split(',')) == 19
 
 
 def test_forward_speed_on_the_wire():
