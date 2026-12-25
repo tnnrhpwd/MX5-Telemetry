@@ -252,6 +252,12 @@ bool navLocked = false;       // Navigation lock state (from Pi SWC handler)
 // Boot countdown
 unsigned long bootStartTime = 0;
 bool piDataReceived = false;
+bool piLiveData = false;
+
+// Boot-screen dispatcher state, at file scope because the hand-off outlives a single
+// call: the Overview function is re-entered once per frame of the transition.
+static bool overviewOnBootScreen = true;
+static unsigned long overviewHandoffStart = 0;   // 0 = not in the hand-off
 
 // Last complete line from the Pi; 0 means nothing has arrived yet. The parser
 // stamps it, the stale watchdog in main.cpp times out on it, and the link-lost
@@ -654,22 +660,25 @@ const unsigned long BOOT_T_FLASH_END    = 11500;
 
 // The blast writes the gauge: the self-test sweep starts *at* the flash peak, so
 // there is no beat where the screen just sits there between the impact and the
-// ring. It runs long (6 s) around the spinning hero.
-const unsigned long BOOT_T_SWEEP_START  = 10400;
-const unsigned long BOOT_T_SWEEP_END    = 16400;
+// ring. It runs long - 16 s - around the spinning hero, and its window is the one
+// the LED strip's fill uses (BOOT_T_FILL_END in arduino/src/main.cpp), so the ring
+// and the bar fill together. Same for every boundary below: the two devices play
+// one score.
+const unsigned long BOOT_T_SWEEP_START  = 10500;
+const unsigned long BOOT_T_SWEEP_END    = 26400;
 
 // Lock pulse: once the ring is full, a bright wave leaves it outward. Kept inside
 // the film so it can be erased by the next full repaint.
-const unsigned long BOOT_T_LOCK_START   = 16350;
-const unsigned long BOOT_T_LOCK_END     = 17000;
-const unsigned long BOOT_T_FILM_END     = 17000;  // last full-repaint frame
+const unsigned long BOOT_T_LOCK_START   = 26350;
+const unsigned long BOOT_T_LOCK_END     = 27000;
+const unsigned long BOOT_T_FILM_END     = 27000;  // last full-repaint frame
 
 // Tail beats (incremental, drawn over the film's last frame).
-const unsigned long BOOT_T_SETTLE_END   = 19000;
-const unsigned long BOOT_T_RULE_START   = 18400;
-const unsigned long BOOT_T_RULE_END     = 20800;
-const unsigned long BOOT_T_TITLE        = 20400;
-const unsigned long BOOT_T_READY        = 21200;
+const unsigned long BOOT_T_SETTLE_END   = 29000;
+const unsigned long BOOT_T_RULE_START   = 28400;
+const unsigned long BOOT_T_RULE_END     = 30800;
+const unsigned long BOOT_T_TITLE        = 30400;
+const unsigned long BOOT_T_READY        = 31200;
 
 // Film frame rate. The board is painting ~260 KB of backdrop per frame, so this
 // is the one place where 25 fps beats 30: the difference is invisible behind
@@ -1176,7 +1185,10 @@ bool bootApply(unsigned long t) {
 // holds it briefly so it can be read before the wait takes over. Kept outside
 // the anonymous namespace because the firmware and the simulator both pace
 // against it, and because the wait needs it to split the countdown.
-extern const unsigned long UI_BOOT_ANIM_MS = 22000;
+//
+// 32 s: the shared score with the LED strip (BOOT_ANIM_MS in arduino/src/main.cpp),
+// which is 32 s of intro there too and then keeps a 10 s standby lap of its own.
+extern const unsigned long UI_BOOT_ANIM_MS = 32000;
 
 bool ui_startupFrame(unsigned long t, bool seek) {
     if (seek || t < bootFrameT) {
@@ -1583,30 +1595,98 @@ static void drawGearLadder(bool forceFullRepaint) {
     }
 }
 
+// One frame of the boot hand-off: blinds closing over the boot screen, then opening
+// onto the dashboard. Pure in `el` (ms into the hand-off) apart from the boot frame it
+// closes over, which is already on the panel and is frozen when the hand-off starts.
+static void overviewHandoffFrame(unsigned long el) {
+    const int half = SCREEN_HEIGHT / 2;
+    if (el < BOOT_HANDOFF_CLOSE) {
+        // Closing: the boot screen stays underneath; two blinds roll in from the rim to
+        // the centre line with an accent edge, so the screen becomes a line of light.
+        float e = smooth01((float)el / (float)BOOT_HANDOFF_CLOSE);
+        int rows = 1 + (int)(e * (float)(half - 1));
+        LCD_FillRect(0, 0, SCREEN_WIDTH, (uint16_t)rows, COLOR_BG);
+        LCD_FillRect(0, (uint16_t)(SCREEN_HEIGHT - rows), SCREEN_WIDTH, (uint16_t)rows, COLOR_BG);
+        LCD_FillRect(0, (uint16_t)(rows - 1), SCREEN_WIDTH, 2, MX5_ACCENT);
+        LCD_FillRect(0, (uint16_t)(SCREEN_HEIGHT - rows - 1), SCREEN_WIDTH, 2, MX5_ACCENT);
+        return;
+    }
+    // Opening: the dashboard is painted and the same blinds retract to the rim.
+    float e = smooth01((float)(el - BOOT_HANDOFF_CLOSE)
+                       / (float)(BOOT_HANDOFF_MS - BOOT_HANDOFF_CLOSE));
+    int rows = (int)((1.0f - e) * (float)(half - 1));
+    needsFullRedraw = true;
+    prevTelemetry.initialized = false;
+    drawOverviewBody();
+    if (rows > 0) {
+        LCD_FillRect(0, 0, SCREEN_WIDTH, (uint16_t)rows, COLOR_BG);
+        LCD_FillRect(0, (uint16_t)(SCREEN_HEIGHT - rows), SCREEN_WIDTH, (uint16_t)rows, COLOR_BG);
+        LCD_FillRect(0, (uint16_t)(rows - 1), SCREEN_WIDTH, 2, MX5_ACCENT);
+        LCD_FillRect(0, (uint16_t)(SCREEN_HEIGHT - rows - 1), SCREEN_WIDTH, 2, MX5_ACCENT);
+    }
+}
+
+bool ui_bootHandoffActive() {
+    return overviewHandoffStart != 0;
+}
+
+bool ui_bootScreenActive() {
+    return overviewOnBootScreen || overviewHandoffStart != 0;
+}
+
 void drawOverviewScreen() {
-    // The boot screen owns the panel for the whole PI_BOOT_COUNTDOWN: first the
-    // intro animation, then the animated wait. The Overview - and its column of
-    // "--" placeholders - is not drawn until the link is up or the countdown runs
-    // out. Whoever draws first after that needs a full repaint, because the boot
-    // screen left pixels everywhere.
-    static bool onBootScreen = true;
+    // The boot screen owns the panel until there is something real to show: first the
+    // intro animation, then the animated wait, then BOOT_HANDOFF_MS of blinds closing
+    // and opening onto the Overview. The Overview - and its column of "--" placeholders -
+    // is not drawn before that: the Pi link being up is not the same as the car having
+    // data, and the panel used to cut to a dashboard of dashes the moment the Pi spoke.
+    // Whoever draws first after that needs a full repaint, because the boot screen left
+    // pixels everywhere.
     unsigned long bootElapsed = millis() - bootStartTime;
-    if (!piDataReceived && bootElapsed < UI_BOOT_ANIM_MS) {
-        ui_startupFrame(bootElapsed);
-        onBootScreen = true;
+    // A new power-on (bootStartTime is stamped once in setup()) - and the simulator's
+    // replay of it - starts the boot family again.
+    static unsigned long bootStartSeen = 0;
+    if (bootStartTime != bootStartSeen) {
+        bootStartSeen = bootStartTime;
+        overviewOnBootScreen = true;
+        overviewHandoffStart = 0;
+    }
+    if (overviewOnBootScreen) {
+        if (!piLiveData && bootElapsed < UI_BOOT_ANIM_MS) {
+            ui_startupFrame(bootElapsed);
+            return;
+        }
+        if (!piLiveData && bootElapsed < (unsigned long)PI_BOOT_COUNTDOWN * 1000UL) {
+            ui_bootWaitFrame(bootElapsed);
+            return;
+        }
+        // Let go: freeze the boot frame as the hand-off's starting picture so the blinds
+        // always close over the real thing (both renderers are pure in the clock).
+        if (bootElapsed < UI_BOOT_ANIM_MS) ui_startupFrame(bootElapsed, true);
+        else ui_bootWaitFrame(bootElapsed);
+        overviewOnBootScreen = false;
+        overviewHandoffStart = millis();
+        needsFullRedraw = true;
+        prevTelemetry.initialized = false;
+        overviewHandoffFrame(0);
         return;
     }
-    if (!piDataReceived && bootElapsed < (unsigned long)PI_BOOT_COUNTDOWN * 1000UL) {
-        ui_bootWaitFrame(bootElapsed);
-        onBootScreen = true;
-        return;
-    }
-    if (onBootScreen) {
-        onBootScreen = false;
+    if (overviewHandoffStart) {
+        unsigned long el = millis() - overviewHandoffStart;
+        if (el < BOOT_HANDOFF_MS) {
+            overviewHandoffFrame(el);
+            return;
+        }
+        overviewHandoffStart = 0;
         needsFullRedraw = true;
         prevTelemetry.initialized = false;
     }
+    drawOverviewBody();
+}
 
+// The dashboard itself. Split out of drawOverviewScreen() so the boot hand-off can paint
+// it underneath its retracting blinds without re-entering the boot/hand-off dispatcher.
+void drawOverviewBody() {
     bool rpmChanged = !prevTelemetry.initialized || (int)telemetry.rpm != (int)prevTelemetry.rpm;
     bool speedChanged = !prevTelemetry.initialized || (int)telemetry.speed != (int)prevTelemetry.speed;
     bool gearChanged = !prevTelemetry.initialized || telemetry.gear != prevTelemetry.gear;

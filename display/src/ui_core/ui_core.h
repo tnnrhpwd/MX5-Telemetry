@@ -259,7 +259,11 @@ extern bool navLocked;        // Navigation lock state (from Pi SWC handler)
 // ============================================================================
 // Boot countdown - Pi takes ~37 seconds to boot and send data
 // ============================================================================
-const int PI_BOOT_COUNTDOWN = 30;  // Seconds to countdown from
+// 45, not 30: the intro is 32 s now (UI_BOOT_ANIM_MS), so a 30 s countdown would
+// expire before the animation ended and the wait screen would never be seen. The
+// countdown is the give-up deadline, not the expected boot time: the panel leaves
+// the boot family the moment the Pi reports a live CAN bus (piLiveData).
+const int PI_BOOT_COUNTDOWN = 45;  // Seconds to countdown from
 
 // Silence from the Pi before the panel gives up on the link and shows the
 // waiting screen. 5 s is ~150 telemetry lines at the Pi's 30 Hz, so a dropped
@@ -269,6 +273,12 @@ const int PI_BOOT_COUNTDOWN = 30;  // Seconds to countdown from
 const int PI_LINK_TIMEOUT_MS = 5000;
 extern unsigned long bootStartTime;   // Set in setup()
 extern bool piDataReceived;           // Set true when first valid telemetry data arrives
+// True once the Pi has reported that the CAN bus is actually talking (the `TEL:`
+// can_live field). `piDataReceived` only says the Pi link is up - at ignition-on
+// the Pi streams zeros for seconds before the first 0x201 lands, and cutting the
+// boot screen then is what left the panel on a dashboard full of dashes. Latched:
+// leaving the boot family is one way.
+extern bool piLiveData;
 const int NUM_LOADING_MESSAGES = 20;
 
 // ============================================================================
@@ -292,6 +302,18 @@ bool ui_startupFrame(unsigned long t, bool seek = false);
 // emblem, rotating loading message and the seconds remaining. Idempotent, so any
 // instant can be rendered on its own.
 void ui_bootWaitFrame(unsigned long totalEl);
+
+// The hand-off from the boot family to the Overview: BOOT_HANDOFF_MS of blinds
+// closing to the centre line over the boot screen (the first half) and opening
+// again onto the dashboard (the second). It starts when the boot family lets go -
+// live CAN data or the countdown expiring - so the dashboard never appears in one
+// frame out of the animation.
+#define BOOT_HANDOFF_MS    900UL
+#define BOOT_HANDOFF_CLOSE 450UL
+// True while the Overview dispatcher is in the hand-off (it owns the frame clock).
+bool ui_bootHandoffActive();
+// True while the boot family (intro, wait, or the hand-off from it) owns the panel.
+bool ui_bootScreenActive();
 
 // ============================================================================
 // Link-lost screen - the Pi stopped talking while the car was running
@@ -351,6 +373,9 @@ void drawCard(int x, int y, int w, int h, uint16_t borderColor);
 void drawProgressBar(int x, int y, int w, int h, float percent, uint16_t color);
 void drawLargeGear(int centerX, int centerY, const char* str, uint16_t color, uint16_t bgColor);
 void drawOverviewScreen();
+// The Overview's own drawing, without the boot/hand-off dispatcher around it - what the
+// hand-off paints underneath its retracting blinds.
+void drawOverviewBody();
 void drawRPMScreen();
 void drawTPMSScreen();
 void drawEngineScreen();

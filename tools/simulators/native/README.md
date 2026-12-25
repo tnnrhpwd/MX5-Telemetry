@@ -29,10 +29,11 @@ tools\simulators\native\screenshot.bat  rem render every screen to shot_0..7.bmp
 tools\simulators\native\startup.bat     rem render the power-on sequence (see below)
 ```
 
-The interactive window plays the **real power-on path**: the 22 s (`UI_BOOT_ANIM_MS`)
-startup film, then the rest of the `PI_BOOT_COUNTDOWN` (30 s) with the boot screen
+The interactive window plays the **real power-on path**: the 32 s (`UI_BOOT_ANIM_MS`)
+startup film, then the rest of the `PI_BOOT_COUNTDOWN` (45 s) with the boot screen
 still running — filling ring, orbiting comet, breathing emblem, rotating loading message
-and the seconds remaining — then the live Overview. **Enter/Space** ends the wait early
+and the seconds remaining — then, when live data arrives (or the countdown expires), the
+900 ms blinds hand-off onto the Overview. **Enter/Space** ends the wait early
 ("the Pi came up"), **B** replays the whole thing, **P** kills the Pi link (5 s later the
 link-lost screen takes over) and restores it.
 
@@ -42,9 +43,9 @@ power-on path to stills:
 | File | What it is |
 |------|------------|
 | `boot_00..28_*.bmp` | 29 frames across the whole intro, filename carries the timestamp |
-| `startup_frames\f*.bmp` | the 22 s intro at 12.5 fps, for a film/GIF |
+| `startup_frames\f*.bmp` | the 32 s intro at 12.5 fps, for a film/GIF |
 | `wait_00_intro8s … wait_03_over.bmp` | mid-film, the wait at 6 s, the wait at 2 s, and after the countdown expires with no Pi |
-| `startup_frames_wait\w*.bmp` | the whole 30 s power-on at 1 fps (31 frames) |
+| `startup_frames_wait\w*.bmp` | the whole 45 s power-on at 1 fps |
 | `live_0_overview.bmp` | the first live frame, once telemetry arrives |
 | `linklost_dark.bmp`, `linklost_1m.bmp`, `linklost_light.bmp` | the link-lost screen 4 s and 70 s after the last packet, and in the light theme |
 | `linklost_sweep_0..3.bmp` | four phases of the radar sweep, for checking the trail without the window |

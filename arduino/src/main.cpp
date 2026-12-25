@@ -211,31 +211,50 @@ uint8_t  selfTestMode = SELF_TEST_NONE;
 unsigned long selfTestStart = 0;
 
 // ---------------------------------------------------------------------------
-// Boot animation: power-on until the Pi takes over
+// Boot animation: power-on until the engine is actually reporting
 //
-// The Pi takes ~30 s to boot and until it does the Nano has no configuration, so the
-// strip used to sit on its default idle marker the whole time. This runs a startup
-// sequence for the same BOOT_ANIM_MS as the ESP32's own boot animation
-// (UI_BOOT_ANIM_MS in display/src/ui_core/ui_core.cpp), and ends earlier as soon as the
-// Pi sends its first command, so the strip and the round display tell one story and then
-// hand over to the real ramp. Frames are a pure function of the elapsed time; see
-// drawBootAnimation().
+// The strip has no configuration until the Pi has booted, and the Pi's config arrives
+// long before the engine does: at ignition-on the Pi is up in ~35 s while 0x201 only
+// starts once the car is awake. Ending the animation on the Pi's first serial line
+// therefore left the strip sitting on its idle marker for the rest of the boot.
+//
+// So this runs a startup sequence for the same BOOT_ANIM_MS as the ESP32's own boot
+// animation (UI_BOOT_ANIM_MS in display/src/ui_core/ui_core.cpp), with the same phase
+// boundaries, and ends when there is a real reading to display - 0x201 arriving, which
+// the Nano decodes itself - or when BOOT_ANIM_MS passes, whichever comes first. It then
+// hands over to the live bar with drawBootTransition(). Frames are a pure function of
+// the elapsed time; see drawBootAnimation().
+//
+// The score is shared with the round display (display/src/ui_core/ui_core.cpp, the
+// BOOT_T_* constants there): the same ignite at 0.9 s, the same orbit/comet, the same
+// flash at 9.9 s, a fill that starts at 10.5 s and ends at 26.4 s, the lock at 27.0 s,
+// the settle to 29.0 s and the intro proper ending at 32.0 s (the ESP's "READY"). The
+// LED then keeps going for a 10 s coda - the standby lap - which mirrors the comet that
+// laps the dial on the display's wait screen, so the two panels stay one show.
 // ---------------------------------------------------------------------------
-#define BOOT_ANIM_MS        22000UL
+#define BOOT_ANIM_MS        42000UL
 #define BOOT_T_IGNITE_END     900UL   // glow blooms from the centre, then dims out
 #define BOOT_T_COMET_END     9900UL   // a comet spins centre <-> edge (the Miata turntable)
 #define BOOT_COMET_PERIOD    2000UL   // one there-and-back
 #define BOOT_COMET_REACH_Q    640UL   // 2.5 LEDs of glow either side of the core
 #define BOOT_T_PULSE_END    10500UL   // one flash across the whole strip
-#define BOOT_T_FILL_END     16900UL   // the ramp fills the bar centre-out (the sweep)
-#define BOOT_T_HOLD_END     17500UL   // holds at full (the lock)
-#define BOOT_T_SETTLE_END   19500UL   // fades out
+#define BOOT_T_FILL_END     26400UL   // the ramp fills the bar centre-out (the sweep)
+#define BOOT_T_HOLD_END     27000UL   // holds at full (the lock)
+#define BOOT_T_SETTLE_END   29000UL   // fades out
+#define BOOT_T_HEART_END    32000UL   // the intro proper ends here (the ESP's READY)
 #define BOOT_HEART_PERIOD    1000UL   // a slow heartbeat in the bottom ramp colour
+#define BOOT_LAP_PERIOD      3400UL   // one lap of the standby comet (BOOT_COMET_MS on the display)
+#define BOOT_LAP_REACH_Q      900UL   // 3.5 LEDs of glow either side of its head
+#define BOOT_LAP_BASE          26     // dim ramp outline the lap runs along
+#define BOOT_HANDOFF_MS       900UL   // animation -> live bar transition
+#define BOOT_LIVE_WINDOW_MS  1000UL   // an engine frame this recent counts as "the engine is talking"
 #define BOOT_COOL_R           110     // "system" colour for the ignition / comet / pulse
 #define BOOT_COOL_G           190
 #define BOOT_COOL_B           255
 bool     bootAnimActive = true;
 unsigned long bootAnimStart = 0;
+bool     bootTransitionActive = false;
+unsigned long bootTransitionStart = 0;
 
 // Use USB Serial for commands from Pi
 #if ENABLE_SERIAL_CMD
@@ -410,6 +429,7 @@ bool loadLedConfig();
 
 void updateErrorAnimation();
 void drawBootAnimation(unsigned long t);
+void drawBootTransition(unsigned long t, uint16_t rpm);
 void loadSettingsFromEEPROM();
 void saveSettingsToEEPROM();
 void handleSerialCommands();
@@ -635,9 +655,6 @@ void handleSerialCommands() {
         if (c == '\n' || c == '\r') {
             if (cmdIndex > 0) {
                 cmdBuffer[cmdIndex] = '\0';
-
-                // The Pi has found us: the boot animation ends and its config takes over.
-                bootAnimActive = false;
                 
                 // Parse command
                 if (strncmp(cmdBuffer, "SEQ:", 4) == 0) {
@@ -1090,48 +1107,27 @@ inline uint16_t predictRPM(unsigned long now_ms, uint16_t last, uint16_t prev,
     #endif
 }
 
-// Draw the bar for `rpm`.
-//
-// Color is sampled from each LED's *share of the current rpm*, not from a fixed
-// position on the strip. That is the difference between a static rainbow that grows and
-// a ramp that flows: the tip is always the color of the present rpm, the root stays at
-// the bottom of the ramp, and every LED in between shifts continuously as the engine
-// revs. It also removes the old single-frame jump when the leading edge crossed a zone.
-inline void renderBar(uint16_t rpm) {
-    // The first ramp stop is the start RPM: the first LED lights at exactly that engine
-    // speed and nothing is lit below it. updateLEDs() clamps anything below the start to
-    // the start itself, so a slow engine shows that single LED rather than a dark strip;
-    // this function keeps the honest "nothing below the start" contract for a direct call.
-    // Keeping the value in rampStops[0] means the ramp payload, EEPROM block and
-    // simulator all carry it without a second field.
+// The bar's length for an rpm at or above the start, in 1/256ths of an LED: 256 (one
+// LED) at the start RPM up to `slots` at Full at. Fixed point for the same reason as
+// rampColorAtRpm() - this is the hot loop.
+inline uint16_t barFillQ(uint16_t rpm) {
     const uint16_t rpmStart = rampStops[0].rpm;
-    if (rpmStart >= rpmFull) {
-        if (rpm < rpmStart) {
-            strip.clear();
-            showIfChanged();
-            return;
-        }
-        rpm = rpmStart;
-    } else {
-        if (rpm < rpmStart) {
-            strip.clear();
-            showIfChanged();
-            return;
-        }
-        if (rpm > rpmFull) rpm = rpmFull;
-    }
-
     const uint8_t slots = barSlots();
-    // Fill length in 1/256ths of an LED: 256 (one LED) at rpmStart up to `slots` at
-    // rpmFull. Fixed point for the same reason as rampColorAtRpm() - this is the hot loop.
+    if (rpmStart >= rpmFull) return (uint16_t)((uint16_t)slots * 256);
     const uint16_t step = (slots > 1) ? (uint16_t)(slots - 1) : 0;
-    uint16_t fill_q;
-    if (rpmStart >= rpmFull) {
-        fill_q = (uint16_t)((uint16_t)slots * 256);
-    } else {
-        fill_q = (uint16_t)(256UL + ((uint32_t)(rpm - rpmStart) * step * 256UL)
-                                    / (uint16_t)(rpmFull - rpmStart));
-    }
+    if (rpm > rpmFull) rpm = rpmFull;
+    return (uint16_t)(256UL + ((uint32_t)(rpm - rpmStart) * step * 256UL)
+                              / (uint16_t)(rpmFull - rpmStart));
+}
+
+// Render the bar at a fill length rather than at an rpm.
+//
+// `rpm` still decides the colours (each lit LED samples its share of it); `fill_q` is how
+// long the bar is, so the boot hand-off can grow it from the 0% mark to the live length.
+// `tip_hot` (0 = off) mixes the leading LED toward white - the transition's "the reading
+// is arriving" edge.
+inline void renderBarFill(uint16_t rpm, uint16_t fill_q, uint8_t tip_hot) {
+    const uint16_t rpmStart = rampStops[0].rpm;
     const uint8_t full = (uint8_t)(fill_q >> 8);
     const uint8_t frac_q = (uint8_t)(fill_q & 0xFF);
     // Distance from the root of the bar to its tip, in 1/256ths of an LED.
@@ -1168,6 +1164,11 @@ inline void renderBar(uint16_t rpm) {
             ? rpm
             : (uint16_t)(rpmStart + (((uint32_t)p_q * (uint32_t)(rpm - rpmStart)) >> 16));
         rampColorAtRpm(sample, &r, &g, &b);
+        if (tip_hot && rank == full) {
+            r = (uint8_t)(r + (((uint16_t)(255 - r) * tip_hot) >> 8));
+            g = (uint8_t)(g + (((uint16_t)(255 - g) * tip_hot) >> 8));
+            b = (uint8_t)(b + (((uint16_t)(255 - b) * tip_hot) >> 8));
+        }
 
         const uint8_t gain = (uint8_t)(((uint16_t)level * theme_scale) / 255);
         SET_LED(i,
@@ -1176,6 +1177,64 @@ inline void renderBar(uint16_t rpm) {
                 (uint8_t)(((uint16_t)b * gain + 127) / 255));
     }
     showIfChanged();
+}
+
+// The hand-off: the boot animation resolves into the live bar.
+//
+// The bar grows out of the 0% mark to the length the engine is asking for, in the live
+// colours, behind a white-hot leading edge that cools as it goes. The last frame is
+// pixel-identical to renderBar()'s first frame, so production takes over invisibly.
+void drawBootTransition(unsigned long t, uint16_t rpm) {
+    const uint16_t rpmStart = rampStops[0].rpm;
+    uint16_t target = rpm;
+    if (target < rpmStart) target = rpmStart;
+    if (rpmStart >= rpmFull) target = rpmStart;
+    else if (target > rpmFull) target = rpmFull;
+
+    // Ease-out cubic over 1024 steps: out of the mark quickly, settling on the reading.
+    uint32_t p = (uint32_t)t * 1024UL / BOOT_HANDOFF_MS;
+    if (p > 1024UL) p = 1024UL;
+    const uint32_t back = 1024UL - p;
+    const uint32_t q = 1024UL - ((back * back * back) >> 20);    // 0 .. 1024
+
+    const uint16_t target_fill = barFillQ(target);
+    const uint16_t fill_q = (uint16_t)(256UL
+        + ((uint32_t)(target_fill - 256UL) * q + 512UL) / 1024UL);
+    const uint8_t tip_hot = (uint8_t)(255UL - (255UL * q) / 1024UL);
+    renderBarFill(target, fill_q, tip_hot);
+}
+
+// Draw the bar for `rpm`.
+//
+// Color is sampled from each LED's *share of the current rpm*, not from a fixed
+// position on the strip. That is the difference between a static rainbow that grows and
+// a ramp that flows: the tip is always the color of the present rpm, the root stays at
+// the bottom of the ramp, and every LED in between shifts continuously as the engine
+// revs. It also removes the old single-frame jump when the leading edge crossed a zone.
+inline void renderBar(uint16_t rpm) {
+    // The first ramp stop is the start RPM: the first LED lights at exactly that engine
+    // speed and nothing is lit below it. updateLEDs() clamps anything below the start to
+    // the start itself, so a slow engine shows that single LED rather than a dark strip;
+    // this function keeps the honest "nothing below the start" contract for a direct call.
+    // Keeping the value in rampStops[0] means the ramp payload, EEPROM block and
+    // simulator all carry it without a second field.
+    const uint16_t rpmStart = rampStops[0].rpm;
+    if (rpmStart >= rpmFull) {
+        if (rpm < rpmStart) {
+            strip.clear();
+            showIfChanged();
+            return;
+        }
+        rpm = rpmStart;
+    } else {
+        if (rpm < rpmStart) {
+            strip.clear();
+            showIfChanged();
+            return;
+        }
+        if (rpm > rpmFull) rpm = rpmFull;
+    }
+    renderBarFill(rpm, barFillQ(rpm), 0);
 }
 
 // CAN-offline pattern: two edge pixels blinking orange once a second.
@@ -1228,6 +1287,18 @@ inline bool drawSelfTest(unsigned long now) {
     return true;
 }
 
+// Is there a real reading to display yet?
+//
+// 0x201 arriving is the test, not "the Pi has spoken": the Pi's configuration lands while
+// the car is still waking up, and 0x201 arrives at ignition-on with rpm 0, so an engine
+// that is off but on the bus still counts as live. A bench DEMO is live by definition -
+// it is the only way to see the bar without a bus.
+inline bool bootHasLiveData() {
+    if (demoForced) return true;
+    return canInitialized && lastEngineFrame != 0
+           && (millis() - lastEngineFrame) < BOOT_LIVE_WINDOW_MS;
+}
+
 // Main LED update - inline for maximum speed
 inline void updateLEDs() {
     // Test patterns outrank everything: they are only ever running because someone asked
@@ -1236,17 +1307,31 @@ inline void updateLEDs() {
         return;
     }
 
-    // Boot animation: what the strip shows from power-on until the Pi has configured it
-    // (or BOOT_ANIM_MS passes, whichever comes first). A full repaint is forced when it
-    // hands over, so the renderer starts from a clean slate.
+    // Boot animation: what the strip shows from power-on until the engine is reporting
+    // (or BOOT_ANIM_MS passes, whichever comes first). Then the hand-off: the bar grows
+    // out of the 0% mark to the live reading, and its last frame is the frame the normal
+    // renderer draws next, so the change is invisible. A full repaint is forced at each
+    // step so nothing from the previous frames survives.
     if (bootAnimActive) {
         const unsigned long t = millis() - bootAnimStart;
-        if (t < BOOT_ANIM_MS) {
+        if (t < BOOT_ANIM_MS && !bootHasLiveData()) {
             drawBootAnimation(t);
             lastRenderedRPM = 0xFFFF;
             return;
         }
         bootAnimActive = false;
+        bootTransitionActive = true;
+        bootTransitionStart = millis();
+        lastRenderedRPM = 0xFFFF;
+    }
+    if (bootTransitionActive) {
+        const unsigned long t = millis() - bootTransitionStart;
+        if (t < BOOT_HANDOFF_MS) {
+            drawBootTransition(t, currentRPM);
+            lastRenderedRPM = 0xFFFF;
+            return;
+        }
+        bootTransitionActive = false;
         lastRenderedRPM = 0xFFFF;
     }
 
@@ -1439,7 +1524,8 @@ inline void updateBrightness() {
 //
 // One frame at elapsed time t (0 .. BOOT_ANIM_MS - 1), pure in t for a given configuration
 // so the simulator can seek it and parity can compare every pixel:
-//     ignite -> comet -> pulse -> fill (the ramp) -> hold -> settle -> heartbeat.
+//     ignite -> comet -> pulse -> fill (the ramp) -> hold -> settle -> heartbeat
+//     -> standby lap.
 // Uses the same barRank()/barSlots() geometry as the real bar, so the sequence fills the
 // strip the way the selected sequence does.
 void drawBootAnimation(unsigned long t) {
@@ -1533,8 +1619,8 @@ void drawBootAnimation(unsigned long t) {
         return;
     }
 
-    // Heartbeat: the bottom ramp colour breathes on the centre LED(s).
-    {
+    if (t < BOOT_T_HEART_END) {
+        // Heartbeat: the bottom ramp colour breathes on the centre LED(s).
         const uint32_t u = (t - BOOT_T_SETTLE_END) % BOOT_HEART_PERIOD;
         const uint32_t half = BOOT_HEART_PERIOD / 2;
         const uint32_t p = (u < half) ? u : BOOT_HEART_PERIOD - u;
@@ -1545,6 +1631,39 @@ void drawBootAnimation(unsigned long t) {
                            (uint8_t)((uint16_t)rampStops[0].g * level / 255),
                            (uint8_t)((uint16_t)rampStops[0].b * level / 255));
             }
+        }
+        showIfChanged();
+        return;
+    }
+
+    // Standby lap (BOOT_T_HEART_END .. BOOT_ANIM_MS): the intro is over and the strip is
+    // waiting for the engine, exactly as the round display's wait screen is. That screen
+    // keeps a comet lapping the dial every BOOT_COMET_MS; this is the same lap on the bar,
+    // in the ramp's own colours on the dim ramp outline - so the two panels stay one show
+    // until the engine speaks.
+    {
+        const uint32_t u = (t - BOOT_T_HEART_END) % BOOT_LAP_PERIOD;
+        const uint32_t half = BOOT_LAP_PERIOD / 2;
+        const uint32_t p = (u < half) ? u : BOOT_LAP_PERIOD - u;
+        const uint32_t pos_q = p * ((uint32_t)last_rank * 256UL) / half;
+        const uint16_t start_rpm = rampStops[0].rpm;
+        const uint16_t span_rpm = (rpmFull > start_rpm) ? (uint16_t)(rpmFull - start_rpm) : 0;
+        for (uint8_t i = 0; i < LED_COUNT; i++) {
+            const uint8_t rank = barRank(i);
+            const uint32_t rank_q = (uint32_t)rank * 256UL;
+            const uint32_t d_q = (rank_q > pos_q) ? rank_q - pos_q : pos_q - rank_q;
+            const uint32_t frac_q = (slots > 1) ? ((uint32_t)rank * 65536UL) / (slots - 1) : 0;
+            const uint16_t sample = (uint16_t)(start_rpm + (((uint32_t)span_rpm * frac_q) >> 16));
+            uint8_t r, g, b;
+            rampColorAtRpm(sample, &r, &g, &b);
+            uint16_t level = BOOT_LAP_BASE;
+            if (d_q < BOOT_LAP_REACH_Q) {
+                const uint16_t head = (uint16_t)(255UL - d_q * 255UL / BOOT_LAP_REACH_Q);
+                if (head > level) level = head;
+            }
+            SET_LED(i, (uint8_t)((uint16_t)r * level / 255),
+                       (uint8_t)((uint16_t)g * level / 255),
+                       (uint8_t)((uint16_t)b * level / 255));
         }
         showIfChanged();
     }

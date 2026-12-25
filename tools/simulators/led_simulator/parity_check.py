@@ -60,10 +60,14 @@ FUNCTIONS = [
     "barRank",
     "barSlots",
     "predictRPM",
+    "barFillQ",
+    "renderBarFill",
     "renderBar",
+    "drawBootTransition",
     "drawCanOffline",
     "drawSelfTest",
     "drawBootAnimation",
+    "bootHasLiveData",
     "updateErrorAnimation",
     "updateLEDs",
 ]
@@ -213,6 +217,9 @@ uint8_t  selfTestMode;
 unsigned long selfTestStart;
 bool     bootAnimActive;
 unsigned long bootAnimStart;
+bool     bootTransitionActive;
+unsigned long bootTransitionStart;
+unsigned long lastEngineFrame;
 uint8_t  errorScanPosition;
 int8_t   errorScanDirection;
 unsigned long lastErrorAnimation;
@@ -237,7 +244,7 @@ static void print_frame(void) {
 int main(void) {
     long v[32];
     for (;;) {
-        if (!read_ints(v, 20)) return 0;
+        if (!read_ints(v, 21)) return 0;
         currentRPM        = (uint16_t)v[0];
         ledSequence       = (uint8_t)v[1];
         colorMode         = (uint8_t)v[2];
@@ -260,6 +267,7 @@ int main(void) {
         bootAnimActive    = v[17] != 0;
         bootAnimStart     = (unsigned long)v[18];
         long frames       = v[19];
+        long liveFrom     = v[20];
 
         if (!read_ints(v, 1)) return 0;
         int stops = (int)v[0];
@@ -277,6 +285,9 @@ int main(void) {
         // continuous animation rather than N independent ones.
         lastRenderedRPM = 0xFFFF;
         stripForceShow  = true;
+        bootTransitionActive = false;
+        bootTransitionStart  = 0;
+        lastEngineFrame      = 0;
         errorScanPosition   = 0;
         errorScanDirection  = 1;
         lastErrorAnimation  = 0;
@@ -285,9 +296,14 @@ int main(void) {
         // A case is a run of frames: updateLEDs() is called once per timestamp and the
         // buffer printed after each. That is what exercises the repaint gate and the
         // time-driven patterns (scanner, shift blink) instead of only their first frame.
+        // `liveFrom` is when 0x201 starts arriving (the boot animation's exit condition);
+        // negative means it never does.
         for (long f = 0; f < frames; f++) {
             if (!read_ints(v, 1)) return 0;
             millis_value = (unsigned long)v[0];
+            if (liveFrom >= 0 && millis_value >= (unsigned long)liveFrom) {
+                lastEngineFrame = millis_value;
+            }
             updateLEDs();
             print_frame();
         }
@@ -315,7 +331,13 @@ def build_harness(source: str, led_count: int) -> str:
              "#define BOOT_T_FILL_END %s" % extract_define(source, "BOOT_T_FILL_END"),
              "#define BOOT_T_HOLD_END %s" % extract_define(source, "BOOT_T_HOLD_END"),
              "#define BOOT_T_SETTLE_END %s" % extract_define(source, "BOOT_T_SETTLE_END"),
+             "#define BOOT_T_HEART_END %s" % extract_define(source, "BOOT_T_HEART_END"),
              "#define BOOT_HEART_PERIOD %s" % extract_define(source, "BOOT_HEART_PERIOD"),
+             "#define BOOT_LAP_PERIOD %s" % extract_define(source, "BOOT_LAP_PERIOD"),
+             "#define BOOT_LAP_REACH_Q %s" % extract_define(source, "BOOT_LAP_REACH_Q"),
+             "#define BOOT_LAP_BASE %s" % extract_define(source, "BOOT_LAP_BASE"),
+             "#define BOOT_HANDOFF_MS %s" % extract_define(source, "BOOT_HANDOFF_MS"),
+             "#define BOOT_LIVE_WINDOW_MS %s" % extract_define(source, "BOOT_LIVE_WINDOW_MS"),
              "#define BOOT_COOL_R %s" % extract_define(source, "BOOT_COOL_R"),
              "#define BOOT_COOL_G %s" % extract_define(source, "BOOT_COOL_G"),
              "#define BOOT_COOL_B %s" % extract_define(source, "BOOT_COOL_B"),
@@ -454,6 +476,7 @@ def _case(nows=None, **kwargs) -> dict:
                 full_rpm=6800, shift_rpm=0, shift_hz=8, shift_color=(255, 0, 0),
                 enabled=True, can=True, error=False, demo=None, self_test=0,
                 self_test_start=0, boot_anim=False, boot_anim_start=0,
+                engine_live_from=None,
                 ramp=engine.DEFAULT_RAMP)
     case.update(kwargs)
     case["nows"] = list(nows) if nows is not None else [kwargs.get("now", 0)]
@@ -513,12 +536,15 @@ def build_cases(count: int, rng: random.Random) -> List[dict]:
 
     # Boot animation: every phase boundary and a few mid-phase samples, across all four
     # fill sequences (the ignite/comet/fill geometry follows barRank/barSlots), with the
-    # default ramp and with a custom one so the fill phase is exercised with other colours,
-    # and past BOOT_ANIM_MS to check the hand-over to the normal renderer.
+    # default ramp and with a custom one so the fill and the standby-lap coda are exercised
+    # with other colours. Past BOOT_ANIM_MS the hand-off runs: the transition frames
+    # (BOOT_HANDOFF_MS) and then the normal renderer.
     boot_nows = [0, 200, 350, 699, 700, 899, 900, 1100, 1400, 1900, 2900, 3900, 5000,
-                 7000, 9899, 9900, 10000, 10150, 10300, 10499, 10500, 11000, 13000,
-                 15000, 16899, 16900, 17200, 17499, 17500, 18000, 19000, 19499, 19500,
-                 19750, 20000, 20500, 21000, 21999, 22000, 22500]
+                 7000, 9899, 9900, 10000, 10150, 10300, 10499, 10500, 11000, 18000,
+                 24000, 26399, 26400, 26700, 26999, 27000, 27500, 28999, 29000, 29500,
+                 30999, 31000, 31400, 31999, 32000, 32300, 33000, 33700, 35000, 37000,
+                 39000, 41000, 41999, 42000, 42200, 42450, 42700, 42899, 42900, 43000,
+                 43500]
     for sequence in (engine.SEQ_CENTER_OUT, engine.SEQ_LEFT_TO_RIGHT,
                      engine.SEQ_RIGHT_TO_LEFT, engine.SEQ_CENTER_IN):
         cases.append(_case(rpm=0, sequence=sequence, boot_anim=True, boot_anim_start=0,
@@ -530,9 +556,29 @@ def build_cases(count: int, rng: random.Random) -> List[dict]:
     # A boot animation started later than zero (the harness's millis can be anything) and
     # one that finds the strip switched off: the animation still runs, as in the firmware.
     cases.append(_case(rpm=0, boot_anim=True, boot_anim_start=500,
-                       nows=[500, 1000, 1400, 11000, 18000, 23000]))
+                       nows=[500, 1000, 1400, 11000, 18000, 23000, 32000, 42500, 42500 + 100,
+                             42500 + 500, 42500 + 899, 42500 + 900, 42500 + 1500]))
     cases.append(_case(rpm=0, boot_anim=True, boot_anim_start=0, enabled=False,
-                       nows=[0, 1000, 11000, 22000]))
+                       nows=[0, 1000, 11000, 32000, 42000, 42500, 43000]))
+    # The hand-off carries the live reading: the bar grows to *this* rpm, in these colours.
+    for rpm in (600, 2400, 3400, 6800):
+        cases.append(_case(rpm=rpm, boot_anim=True, boot_anim_start=0,
+                           nows=[41900, 42000, 42100, 42300, 42600, 42800, 42899, 42900,
+                                 43000, 43500]))
+    for ramp in (ramps[1], ramps[3]):
+        cases.append(_case(rpm=2600, boot_anim=True, boot_anim_start=0, ramp=ramp,
+                           full_rpm=ramp[-1][0], nows=[42000, 42250, 42500, 42899, 42900]))
+    # 0x201 arriving ends the animation early (BOOT_LIVE_WINDOW_MS slack), then the
+    # transition runs and the strip is on the live bar until the frame stops arriving.
+    cases.append(_case(rpm=1500, boot_anim=True, boot_anim_start=0, engine_live_from=11000,
+                       nows=[0, 5000, 10999, 11000, 11300, 11700, 11899, 11900, 12000,
+                             12500]))
+    cases.append(_case(rpm=0, boot_anim=True, boot_anim_start=0, engine_live_from=0,
+                       nows=[0, 300, 700, 899, 900, 1200]))
+    # A single engine frame does not hold the animation open for ever: it ends when the
+    # window (BOOT_LIVE_WINDOW_MS) has passed since the last one.
+    cases.append(_case(rpm=800, boot_anim=True, boot_anim_start=0, engine_live_from=5000,
+                       nows=[4900, 5000, 5500, 5999, 6000, 6001, 6500, 7000]))
 
     # The remaining single-state cases.
     for now in (0, 100, 500, 999, 1000, 1500, 3000):
@@ -587,7 +633,9 @@ def run_cpp(exe: str, cases: List[dict], led_count: int) -> List[List[List[str]]
             int(case["demo"] is not None), case["demo"] or 0,
             case["self_test"], case["self_test_start"],
             int(case.get("boot_anim", False)), case.get("boot_anim_start", 0),
-            len(case["nows"]))))
+            len(case["nows"]),
+            -1 if case.get("engine_live_from") is None
+            else int(case["engine_live_from"]))))
         ramp = case["ramp"]
         lines.append(" ".join([str(len(ramp))] + [
             "%d %d %d %d" % (rpm, rgb[0], rgb[1], rgb[2]) for rpm, rgb in ramp]))
@@ -632,8 +680,13 @@ def run_python(cases: List[dict], led_count: int) -> List[List[List[str]]]:
         elf.self_test_started = case["self_test_start"]
         elf.boot_anim_active = case.get("boot_anim", False)
         elf.boot_anim_started = case.get("boot_anim_start", 0)
-        out.append([[engine.hex_of(rgb) for rgb in elf.frame(int(now))]
-                    for now in case["nows"]])
+        live_from = case.get("engine_live_from")
+        frames: List[List[str]] = []
+        for now in case["nows"]:
+            if live_from is not None and now >= live_from:
+                elf.last_engine_frame_ms = int(now)
+            frames.append([engine.hex_of(rgb) for rgb in elf.frame(int(now))])
+        out.append(frames)
     return out
 
 

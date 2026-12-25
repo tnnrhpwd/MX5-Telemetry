@@ -95,6 +95,7 @@ static void initDemoTelemetry() {
     telemetry.batteryVoltage = 13.8f;
 
     piDataReceived = true;
+    piLiveData = true;
     imuAvailable = true;
     orientationPitch = 0;
     orientationRoll = 0;

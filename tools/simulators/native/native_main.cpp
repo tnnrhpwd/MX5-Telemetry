@@ -43,7 +43,7 @@ static void initDemoTelemetry();
 // sequence instead of jumping straight to a connected dashboard.
 // ---------------------------------------------------------------------------
 enum SimPhase {
-    PHASE_BOOT_ANIM = 0,   // UI_BOOT_ANIM_MS (22 s) startup sequence
+    PHASE_BOOT_ANIM = 0,   // UI_BOOT_ANIM_MS (32 s) startup sequence
     PHASE_PI_WAIT,         // remainder of PI_BOOT_COUNTDOWN with no link
     PHASE_LIVE             // telemetry arriving
 };
@@ -60,6 +60,7 @@ static unsigned long g_linkKillAt = 0;
 static void clearTelemetry() {
     telemetry = TelemetryData{};
     piDataReceived = false;
+    piLiveData = false;
     telemetry.connected = false;
     telemetry.hasReceivedTelemetry = false;
     prevTelemetry.initialized = false;
@@ -215,6 +216,7 @@ static void initDemoTelemetry() {
     telemetry.batteryVoltage = 13.8f;
 
     piDataReceived = true;
+    piLiveData = true;
     imuAvailable = true;
     orientationPitch = 0;
     orientationRoll = 0;
@@ -702,6 +704,17 @@ int main(int argc, char** argv) {
 
         if (tickPowerOn()) {
             InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (ui_bootHandoffActive()) {
+            // The boot screen -> Overview hand-off is 900 ms of blinds closing and
+            // opening: 30 fps, the budget the firmware's loop gives it.
+            static unsigned long lastHandoffFrame = 0;
+            if (millis() - lastHandoffFrame >= 33) {
+                lastHandoffFrame = millis();
+                needsRedraw = true;
+                renderCurrentScreen();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            g_dirty = false;
         } else if (ui_linkLostActive()) {
             // The waiting screen is an animation: 10 fps, same budget as the
             // firmware's link-lost tick.

@@ -425,16 +425,59 @@ def test_zero_rpm_shows_the_idle_pixels_not_an_empty_bar():
 
 # -- boot animation -----------------------------------------------------------
 
-def test_boot_animation_hands_over_after_its_22_seconds():
+def test_boot_animation_hands_over_through_the_transition():
     elf = LedEngine(rpm=0, boot_anim_active=True, boot_anim_started=0)
     cfg = elf.cfg
     assert elf.frame(engine.BOOT_ANIM_MS - 1) == engine.boot_anim_frame(
         engine.BOOT_ANIM_MS - 1, cfg)
-    frame = elf.frame(engine.BOOT_ANIM_MS)
-    assert not elf.boot_anim_active
+    first = elf.frame(engine.BOOT_ANIM_MS)
+    assert not elf.boot_anim_active and elf.boot_transition_active
+    assert first == engine.boot_transition_frame(0, 0, cfg)
+    half = engine.BOOT_ANIM_MS + engine.BOOT_HANDOFF_MS // 2
+    assert elf.frame(half) == engine.boot_transition_frame(
+        engine.BOOT_HANDOFF_MS // 2, 0, cfg)
+    last = elf.frame(engine.BOOT_ANIM_MS + engine.BOOT_HANDOFF_MS - 1)
+    assert last == engine.boot_transition_frame(engine.BOOT_HANDOFF_MS - 1, 0, cfg)
+    frame = elf.frame(engine.BOOT_ANIM_MS + engine.BOOT_HANDOFF_MS)
+    assert not elf.boot_transition_active
     # The normal renderer takes over: the idle marker, two pixels in the bottom stop's colour.
     assert sum(1 for c in frame if c != BLACK) == 2
     assert frame[0] == (0, 0, 255) and frame[19] == (0, 0, 255)
+
+
+def test_the_boot_transition_ends_exactly_on_the_live_frame():
+    cfg = LedConfig()
+    for rpm in (0, 900, 3400, 6800):
+        end = engine.boot_transition_frame(engine.BOOT_HANDOFF_MS - 1, rpm, cfg)
+        assert end == engine.render_bar(max(rpm, cfg.ramp[0][0]), cfg)
+    # Halfway the bar is part-way out - fewer lit LEDs than the reading needs.
+    half = engine.boot_transition_frame(engine.BOOT_HANDOFF_MS // 2, 3400, cfg)
+    full = engine.render_bar(3400, cfg)
+    assert sum(1 for c in half if c != BLACK) < sum(1 for c in full if c != BLACK)
+    # ...and its leading edge is white-hot, unlike the live frame's.
+    assert max(half) > max(full)
+
+
+def test_boot_animation_ends_early_when_the_engine_speaks():
+    elf = LedEngine(rpm=1200, boot_anim_active=True, boot_anim_started=0)
+    assert elf.frame(4000) == engine.boot_anim_frame(4000, elf.cfg)
+    elf.last_engine_frame_ms = 5000
+    frame = elf.frame(5000)
+    assert not elf.boot_anim_active and elf.boot_transition_active
+    assert frame == engine.boot_transition_frame(0, 1200, elf.cfg)
+    # One frame does not keep the engine "live" for ever: the window has to pass.
+    assert elf.boot_live_data(5000 + engine.BOOT_LIVE_WINDOW_MS - 1)
+    assert not elf.boot_live_data(5000 + engine.BOOT_LIVE_WINDOW_MS)
+
+
+def test_the_boot_coda_is_the_standby_lap():
+    cfg = LedConfig()
+    start = engine.boot_anim_frame(engine.BOOT_T_HEART_END, cfg)
+    assert start[0] == (0, 0, 255)                 # the head at the root: bottom stop
+    assert start[9] == (26, 0, 0)                  # the rest: the dim ramp outline
+    tip = engine.boot_anim_frame(engine.BOOT_T_HEART_END + engine.BOOT_LAP_PERIOD // 2, cfg)
+    assert tip[9] == (255, 0, 0)                   # half a lap later the head is at the tip
+    assert tip[0] == (0, 0, 26)
 
 
 def test_boot_animation_fill_uses_the_configured_ramp():

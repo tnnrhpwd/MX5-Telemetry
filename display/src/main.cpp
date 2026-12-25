@@ -380,11 +380,14 @@ void loop() {
     // Handle serial commands FIRST - highest priority for Pi sync
     handleSerialCommands();
     // The first telemetry line must yield the boot screen immediately, even when
-    // it arrived on a single-field line whose handler only flagged a full redraw.
+    // it arrived on a single-field line whose handler only flagged a full redraw. The
+    // live-CAN flag does the same job now: it is what actually ends the boot family.
     static bool lastPiDataForDraw = false;
-    if (piDataReceived != lastPiDataForDraw) {
+    static bool lastPiLiveForDraw = false;
+    if (piDataReceived != lastPiDataForDraw || piLiveData != lastPiLiveForDraw) {
         lastPiDataForDraw = piDataReceived;
-        if (piDataReceived) {
+        lastPiLiveForDraw = piLiveData;
+        if (piDataReceived || piLiveData) {
             needsRedraw = true;
             needsFullRedraw = true;
         }
@@ -460,12 +463,14 @@ void loop() {
         // The boot screen is animated (self-test sweep, breathing emblem, filling
         // ring, orbiting comet), so it needs frames while the Pi comes up. Poll
         // at 30 fps; ui_startupFrame() decides which polled ticks actually paint
-        // (25 fps film, 20 fps sweep) and the wait runs at 10 fps. Once telemetry
-        // arrives the Overview is event-driven again.
+        // (25 fps film, 20 fps sweep) and the wait runs at 10 fps. The hand-off from
+        // the boot screen to the Overview runs at 30 fps too - it is 900 ms of blinds
+        // with a moving edge. Once the dashboard is up it is event-driven again.
         static unsigned long lastBootFrame = 0;
-        if (!piDataReceived && currentScreen == SCREEN_OVERVIEW) {
+        if (ui_bootScreenActive() && currentScreen == SCREEN_OVERVIEW) {
             unsigned long bootElapsed = millis() - bootStartTime;
-            unsigned long frameMs = (bootElapsed < UI_BOOT_ANIM_MS) ? 33 : 100;
+            unsigned long frameMs = (bootElapsed < UI_BOOT_ANIM_MS || ui_bootHandoffActive())
+                                    ? 33 : 100;
             if (millis() - lastBootFrame >= frameMs) {
                 lastBootFrame = millis();
                 needsRedraw = true;
@@ -1191,9 +1196,9 @@ void parseCommand(String cmd) {
     else if (cmd.startsWith("TEL:")) {
         String data = cmd.substring(4);
         int idx = 0;
-        float values[18] = {0};  // 18 fields including the reverse/brake/valid flags
+        float values[19] = {0};  // 18 fields + the Pi's can_live flag
         int start = 0;
-        for (int i = 0; i <= data.length() && idx < 18; i++) {
+        for (int i = 0; i <= data.length() && idx < 19; i++) {
             if (i == data.length() || data[i] == ',') {
                 String field = data.substring(start, i);
                 values[idx] = field.toFloat();
@@ -1230,6 +1235,16 @@ void parseCommand(String cmd) {
             if (idx >= 17) telemetry.brake = values[16];
             // Distinguishes "no reading" from a real 0 mpg.
             if (idx >= 18) telemetry.instantMPGValid = (values[17] > 0);
+            // The Pi's CAN bus is talking. The boot screen waits for this, not for the
+            // first TEL: - the Pi is up and streaming zeros for seconds before the first
+            // 0x201 lands, and leaving the boot family then is what put a dashboard of
+            // "--" on the panel. An older Pi that does not send the flag counts as live
+            // on the first TEL: so a mixed pair still boots.
+            if (idx >= 19) {
+                if (values[18] > 0) piLiveData = true;
+            } else {
+                piLiveData = true;
+            }
             telemetry.connected = true;
             telemetry.hasReceivedTelemetry = true;  // Mark that we've received data
             needsRedraw = true;  // Update display with new data

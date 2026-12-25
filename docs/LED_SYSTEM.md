@@ -23,6 +23,37 @@ The Arduino Nano controls a WS2812B LED strip (20 LEDs) around the gauge cluster
 
 ---
 
+## Startup animation (power-on → live bar)
+
+From power-on the strip plays a 42 s sequence, the first 32 s of which is **the same
+score as the round display's boot animation** (`BOOT_T_*` in `arduino/src/main.cpp` and
+in `display/src/ui_core/ui_core.cpp` — same boundaries, so both devices change beat
+together):
+
+| Time | Beat |
+|------|------|
+| 0 – 0.9 s | Ignite: the "system" blue blooms from the centre LED(s) outward, then dims |
+| 0.9 – 9.9 s | Comet: a bright core ping-pongs centre ↔ edge (2 s period) — the Miata turntable on the display |
+| 9.9 – 10.5 s | One flash across the whole strip — the display's impact |
+| 10.5 – 26.4 s | Fill: the configured ramp fills the bar root → tip, head hot — the display's ring sweep |
+| 26.4 – 27 s | Hold at full — the lock pulse |
+| 27 – 29 s | Settle: fades out |
+| 29 – 32 s | Heartbeat in the bottom ramp colour on the root LED(s) — the wordmark / READY |
+| 32 – 42 s | Standby lap: the ramp on a dim outline with a comet lapping the bar every 3.4 s — the comet on the display's wait screen |
+
+It ends **early as soon as there is a real reading** (0x201 on the bus, which arrives
+even at ACC with rpm 0, or a bench `DEMO:`), and at 42 s regardless. It does *not* end on
+the Pi's first serial command: the Pi's config lands while the car is still waking, and
+cutting to a 0-rpm bar then left the strip on its idle marker for the rest of the boot.
+
+**Hand-off** (`drawBootTransition()`, 900 ms): the bar grows out of the 0% mark to the
+live reading behind a white-hot leading edge that cools as it goes. Its last frame is
+pixel-identical to what `renderBar()` draws next, so the switch to the live bar is
+invisible. The display plays its own 900 ms hand-off (blinds closing and opening) at the
+same moment, because both are gated on the same event.
+
+---
+
 ## LED States & Visual Patterns
 
 ### 🔴 Standby State (CAN Disconnected)

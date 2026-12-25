@@ -59,7 +59,7 @@
 | [ISSUE-04](#issue-04--throttle-and-brake-wrong-on-the-rpm-page) | Throttle and brake wrong on the RPM page | Android (+ ESP) | Bug | 🟠 High | ✅ Fixed (needs CAN log) |
 | [ISSUE-05](#issue-05--esp32-gyro-screen-still-uses-the-old-visualization) | Gyro screen still uses the old display code | ESP32-S3 | Bug | 🟡 Medium | ✅ Fixed (unverified in car) |
 | [ISSUE-06](#issue-06--android-speed-reads-about-two-thirds-of-actual) | Speed reads ~⅔ of actual | Android | Bug | 🔴 Critical | ✅ Fixed (unverified in car) |
-| [ISSUE-07](#issue-07--startup-animation-is-plain) | Startup animation needs polish | ESP32-S3 | Polish | ⚪ Low | 🟡 **Rebuilt** — 4-beat sequence in the shared UI core; preview via the native simulator, needs one panel pass |
+| [ISSUE-07](#issue-07--startup-animation-is-plain) | Startup animation needs polish | ESP32-S3 | Polish | ⚪ Low | 🟡 **Rebuilt** — 32 s shared score with the LED strip, hand-off to the Overview, gated on live CAN; preview via the native simulator, needs one panel pass |
 | [ISSUE-08](#issue-08--fuel-percentage-is-not-stable) | Fuel % jumps around; needs averaging | Pi / all UIs | Bug | 🟡 Medium | ✅ Fixed (unverified in car) |
 | [ISSUE-09](#issue-09--app-is-not-available-while-driving) | App not viewable while driving | Android Auto | Feature | 🟠 High | 🟡 **Descriptor added + installed** — needs the head unit, then possibly a Play track |
 | [ISSUE-10](#issue-10--instantaneous-mpg-always-shows-the-empty-placeholder) | Instantaneous MPG always shows `---` | ESP32-S3 / Pi | Bug | 🟡 Medium | ✅ **Fixed, verified live** — MAF and IAT answer |
@@ -473,16 +473,20 @@ mode, and the ESP and phone agree.
 ## ISSUE-07 — Startup animation is plain
 
 **Status:** 🟢 **Rebuilt (2026-10-30), framebuffer transport fixed and rotating Miata hero
-added (2026-12-24), needs one pass on the panel.** The sequence now
+added (2026-12-24), 32 s shared score + hand-off (2026-12-24), needs one pass on the
+panel.** The sequence now
 lives in the shared UI core (`ui_startupFrame()` in `ui_core.cpp`) instead of `main.cpp`,
 so the native simulator plays the exact code the panel runs — every frame below was
-rendered by that simulator, not re-created in Python. It is 22 s long and runs while the
-Pi link is coming up; the firmware drives it non-blocking from `loop()`, so it yields to live
-telemetry the moment data arrives.
+rendered by that simulator, not re-created in Python. It is 32 s long and runs while the
+Pi link is coming up; the firmware drives it non-blocking from `loop()`.
 
-Nine beats, all timed from one clock, paced to fill 22 s — most of the 30 s wait. The beats
-**overlap** on purpose: each one starts before the last has finished, so there is no frame
-where the screen is just sitting there waiting for the next thing.
+**It is one score with the LED strip.** The Nano's `BOOT_T_*` constants
+(`arduino/src/main.cpp`) use the same boundaries as the `BOOT_T_*` constants here, so the
+ring and the bar ignite together, orbit together, flash together, fill together (10.5 →
+26.4 s, one 16 s sweep that is the bar's fill), lock, settle and reach READY together at
+32 s. The strip then keeps a 10 s standby lap in the ramp's colours that mirrors the
+comet lapping the dial on the wait screen — and both devices leave the animation when
+there is a real reading, not when the Pi link comes up.
 
 | Time | Beat |
 |------|------|
@@ -492,17 +496,34 @@ where the screen is just sitting there waiting for the next thing.
 | 8.4 – 10.3 s | **Implosion.** The orbit collapses into the core, timed to land exactly on the flash. |
 | 9.9 – 11.5 s | **Impact.** A bright core disc plus three dotted shockwave rings running out through the bezel. |
 | 1.0 – 1.9 s | **Miata reveal.** A circular portal opens from the core and the spinning blue Miata emerges. |
-| 1.0 – 17 s | **Miata turntable.** 32 indexed sprite frames spin at 16 fps through eight full revolutions while the particles stream, orbit and implode around it. |
-| 10.4 – 16.4 s | **Self-test sweep.** Starts *at* the flash, so the blast writes the gauge: the 36-dot tach ring lights round the dial with an oversized leading blob. |
-| 16.35 – 17 s | **Lock pulse.** A bright wave leaves the now-full ring outward. |
-| 17 – 19 s | **Settle.** The lit dots cool back to unlit from the redline end. |
-| 18.4 – 22 s | **Wordmark.** The accent rule grows out from the centre, then `MX5 TELEMETRY` and a big cyan `READY`. |
+| 1.0 – 27 s | **Miata turntable.** 32 indexed sprite frames spin at 16 fps across the whole sweep, landing on the front 3/4 pose because the film length is a whole number of seconds. |
+| 10.5 – 26.4 s | **Self-test sweep.** Starts *at* the flash, so the blast writes the gauge: the 36-dot tach ring lights round the dial with an oversized leading blob. Same 16 s window as the LED bar's fill. |
+| 26.35 – 27 s | **Lock pulse.** A bright wave leaves the now-full ring outward. |
+| 27 – 29 s | **Settle.** The lit dots cool back to unlit from the redline end. |
+| 28.4 – 30.8 s | **Wordmark.** The accent rule grows out from the centre, then `MX5 TELEMETRY` (30.4 s) and a big cyan `READY` (31.2 s). |
+| 32 s | **End of the intro.** With no live CAN data yet, the wait screen continues to the 45 s give-up countdown. |
 
-The first 17 s is a *film*: the particles, the flash, the waves, the sweeping ring, the Miata
+The first 27 s is a *film*: the particles, the flash, the waves, the sweeping ring, the Miata
 turntable and the lock pulse are all driven from `(time, index)`, and every frame repaints the
 backdrop and the whole effect — 25 fps while particles are on screen, 20 fps once only the
 sweep and lock pulse are moving. The settle and wordmark that follow are incremental deltas. The whole
 sequence is deterministic (no `rand()`), so the panel and the simulator's stills agree.
+
+**What ends it: real data, not the Pi link.** `piDataReceived` is set by the first telemetry
+line, and the Pi is up seconds before the car's bus is — so the old gate cut straight to a
+dashboard of `--`. The boot family (intro → wait → hand-off) is now gated on `piLiveData`,
+which the ESP32 sets from field 19 of the `TEL:` line (`can_live`: the Pi's CAN handler is
+receiving frames, or demo mode stands in for it). An older Pi that does not send the field
+counts as live on the first `TEL:` line, so a mixed pair still boots. `piDataReceived` keeps
+its own job: the link-lost screen only takes over a link that once existed.
+
+**The hand-off is 900 ms of blinds.** When the boot family lets go (live data, or the 45 s
+countdown expiring) the boot frame is frozen as the starting picture, two blinds close over
+it from the rim to the centre line with an accent edge, the dashboard is then painted
+underneath and the same blinds retract to the rim (`overviewHandoffFrame()` in
+`ui_core.cpp`, driven at 30 fps by `display/src/main.cpp`). The strip's equivalent is
+`drawBootTransition()`: the bar grows from the 0% mark to the live reading behind a
+white-hot leading edge, and its last frame is pixel-identical to the production bar.
 
 The theme is loaded from NVS *before* the animation, so the boot sequence is already in
 the phone's colours. The opening paints its *decorative* parts from the scheme's two seed
@@ -595,7 +616,7 @@ Details that matter:
 
 - **It only fires on a link that existed.** `ui_linkLostActive()` requires
   `piDataReceived` — i.e. real data arrived at some point — so it can never appear during the
-  boot animation or the 30 s Pi countdown, when the Pi is known to be absent. Never-connected
+  boot animation or the 45 s Pi countdown, when the Pi is known to be absent. Never-connected
   stays the Overview's `--` state.
 - **Phase comes from the silence, not the wall clock.** The sweep position is derived from
   `millis() - lastPiDataMs`, so a still rendered at "6.4 s since the last packet" is identical
@@ -621,7 +642,7 @@ tools\simulators\native\run.bat          rem the window plays it on launch; B re
                                          rem Pi link (5 s hold, then the takeover)
 ```
 
-The window plays the real phase machine: animation → 30 s wait → live Overview. `--startup`
+The window plays the real phase machine: animation → wait → hand-off → live Overview. `--startup`
 also writes the intro at 30 fps (`startup_frames\`) and the wait at 1 fps
 (`startup_frames_wait\`) so the whole power-on can be assembled into a film, and renders both
 themes.

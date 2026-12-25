@@ -56,17 +56,25 @@ SELF_TEST_IDENTIFY = 2
 SELF_TEST_MS = 4000
 IDENTIFY_MS = 3000
 
-# Boot animation (drawBootAnimation): the same 22 s as the ESP32's UI_BOOT_ANIM_MS.
-BOOT_ANIM_MS = 22000
+# Boot animation (drawBootAnimation): the shared score with the ESP32's boot animation
+# (the BOOT_T_* constants in display/src/ui_core/ui_core.cpp), which ends at 32 s, plus a
+# 10 s standby-lap coda that mirrors the display's wait-screen comet.
+BOOT_ANIM_MS = 42000
 BOOT_T_IGNITE_END = 900
 BOOT_T_COMET_END = 9900
 BOOT_COMET_PERIOD = 2000
 BOOT_COMET_REACH_Q = 640
 BOOT_T_PULSE_END = 10500
-BOOT_T_FILL_END = 16900
-BOOT_T_HOLD_END = 17500
-BOOT_T_SETTLE_END = 19500
+BOOT_T_FILL_END = 26400
+BOOT_T_HOLD_END = 27000
+BOOT_T_SETTLE_END = 29000
+BOOT_T_HEART_END = 32000
 BOOT_HEART_PERIOD = 1000
+BOOT_LAP_PERIOD = 3400
+BOOT_LAP_REACH_Q = 900
+BOOT_LAP_BASE = 26
+BOOT_HANDOFF_MS = 900
+BOOT_LIVE_WINDOW_MS = 1000
 BOOT_COOL: RGB = (110, 190, 255)
 
 # The ramp the firmware boots with (`rampStops[]`). The last stop is also the rpm at
@@ -320,18 +328,20 @@ class LedConfig:
         return replace(self, ramp=ramp_from_fractions(self.full_rpm, colors, start))
 
 
-def render_bar(rpm: int, cfg: LedConfig) -> List[RGB]:
-    """Mirror of `renderBar()`: the flowing color bar, dark below the ramp's start RPM."""
+def bar_fill_q(rpm: int, cfg: LedConfig) -> int:
+    """Mirror of `barFillQ()`: the bar's length for an rpm at or above the start, in 1/256ths."""
     start_rpm = cfg.ramp[0][0] if cfg.ramp else 0
-    if rpm < start_rpm:
-        return [(0, 0, 0)] * cfg.led_count
-    if start_rpm >= cfg.full_rpm:
-        rpm = start_rpm
-    elif rpm > cfg.full_rpm:
-        rpm = cfg.full_rpm
-
     slots = bar_slots(cfg.sequence, cfg.led_count)
-    fill_q = fill_units_q(rpm, slots, cfg.full_rpm, start_rpm)
+    if start_rpm >= cfg.full_rpm:
+        return slots * 256
+    step = slots - 1 if slots > 1 else 0
+    rpm = min(rpm, cfg.full_rpm)
+    return 256 + ((rpm - start_rpm) * step * 256) // (cfg.full_rpm - start_rpm)
+
+
+def render_bar_fill(rpm: int, fill_q: int, tip_hot: int, cfg: LedConfig) -> List[RGB]:
+    """Mirror of `renderBarFill()`: the bar at a fill length, coloured by `rpm`."""
+    start_rpm = cfg.ramp[0][0] if cfg.ramp else 0
     full = fill_q >> 8
     frac_q = fill_q & 0xFF
     span_q = (fill_q - 256) if fill_q > 256 else 256
@@ -355,12 +365,56 @@ def render_bar(rpm: int, cfg: LedConfig) -> List[RGB]:
         # bar the color of the present rpm.
         sample = rpm if cfg.color_mode else start_rpm + ((p_q * (rpm - start_rpm)) >> 16)
         r, g, b = ramp_color_at_rpm(_u16(sample), cfg.ramp)
+        if tip_hot and rank == full:
+            r = r + (((255 - r) * tip_hot) >> 8)
+            g = g + (((255 - g) * tip_hot) >> 8)
+            b = b + (((255 - b) * tip_hot) >> 8)
 
         gain = (level * theme_scale) // 255
         frame[index] = (min(255, (r * gain + 127) // 255),
                         min(255, (g * gain + 127) // 255),
                         min(255, (b * gain + 127) // 255))
     return frame
+
+
+def render_bar(rpm: int, cfg: LedConfig) -> List[RGB]:
+    """Mirror of `renderBar()`: the flowing color bar, dark below the ramp's start RPM."""
+    start_rpm = cfg.ramp[0][0] if cfg.ramp else 0
+    if rpm < start_rpm:
+        return [(0, 0, 0)] * cfg.led_count
+    if start_rpm >= cfg.full_rpm:
+        rpm = start_rpm
+    elif rpm > cfg.full_rpm:
+        rpm = cfg.full_rpm
+    return render_bar_fill(rpm, bar_fill_q(rpm, cfg), 0, cfg)
+
+
+def boot_transition_frame(t: int, rpm: int, cfg: LedConfig) -> List[RGB]:
+    """Mirror of `drawBootTransition(t, rpm)`: the boot animation resolving into the live bar.
+
+    The bar grows from the 0% mark to the live reading behind a white-hot leading edge;
+    the last frame is pixel-identical to `render_bar()`.
+    """
+    start_rpm = cfg.ramp[0][0] if cfg.ramp else 0
+    target = rpm
+    if target < start_rpm:
+        target = start_rpm
+    if start_rpm >= cfg.full_rpm:
+        target = start_rpm
+    elif target > cfg.full_rpm:
+        target = cfg.full_rpm
+
+    # Ease-out cubic over 1024 steps: out of the mark quickly, settling on the reading.
+    p = (t * 1024) // BOOT_HANDOFF_MS
+    if p > 1024:
+        p = 1024
+    back = 1024 - p
+    q = 1024 - ((back * back * back) >> 20)      # 0 .. 1024
+
+    target_fill = bar_fill_q(target, cfg)
+    fill_q = 256 + (((target_fill - 256) * q + 512) // 1024)
+    tip_hot = 255 - (255 * q) // 1024
+    return render_bar_fill(target, fill_q, tip_hot, cfg)
 
 
 def idle_frame(sequence: int, color: RGB = (0, 0, 255),
@@ -483,15 +537,39 @@ def boot_anim_frame(t: int, cfg: "LedConfig") -> List[RGB]:
             frame[i] = ((r * level) // 255, (g * level) // 255, (b * level) // 255)
         return frame
 
-    u = (t - BOOT_T_SETTLE_END) % BOOT_HEART_PERIOD
-    half = BOOT_HEART_PERIOD // 2
-    p = u if u < half else BOOT_HEART_PERIOD - u
-    level = (p * 255) // half
-    base = cfg.ramp[0][1] if cfg.ramp else (0, 0, 0)
-    colour = ((base[0] * level) // 255, (base[1] * level) // 255, (base[2] * level) // 255)
+    if t < BOOT_T_HEART_END:
+        u = (t - BOOT_T_SETTLE_END) % BOOT_HEART_PERIOD
+        half = BOOT_HEART_PERIOD // 2
+        p = u if u < half else BOOT_HEART_PERIOD - u
+        level = (p * 255) // half
+        base = cfg.ramp[0][1] if cfg.ramp else (0, 0, 0)
+        colour = ((base[0] * level) // 255, (base[1] * level) // 255, (base[2] * level) // 255)
+        for i in range(count):
+            if bar_rank(i, cfg.sequence, count) == 0:
+                frame[i] = colour
+        return frame
+
+    # Standby lap: the same lap the display's wait screen runs, in the ramp's own colours
+    # on the dim ramp outline.
+    u = (t - BOOT_T_HEART_END) % BOOT_LAP_PERIOD
+    half = BOOT_LAP_PERIOD // 2
+    p = u if u < half else BOOT_LAP_PERIOD - u
+    pos_q = (p * last_rank * 256) // half
+    start_rpm = cfg.ramp[0][0] if cfg.ramp else 0
+    span_rpm = (cfg.full_rpm - start_rpm) if cfg.full_rpm > start_rpm else 0
     for i in range(count):
-        if bar_rank(i, cfg.sequence, count) == 0:
-            frame[i] = colour
+        rank = bar_rank(i, cfg.sequence, count)
+        rank_q = rank * 256
+        d_q = rank_q - pos_q if rank_q > pos_q else pos_q - rank_q
+        frac_q = (rank * 65536) // (slots - 1) if slots > 1 else 0
+        sample = start_rpm + ((span_rpm * frac_q) >> 16)
+        r, g, b = ramp_color_at_rpm(_u16(sample), cfg.ramp)
+        level = BOOT_LAP_BASE
+        if d_q < BOOT_LAP_REACH_Q:
+            head = 255 - (d_q * 255) // BOOT_LAP_REACH_Q
+            if head > level:
+                level = head
+        frame[i] = ((r * level) // 255, (g * level) // 255, (b * level) // 255)
     return frame
 
 
@@ -580,6 +658,11 @@ class LedEngine:
     self_test_started: int = 0
     boot_anim_active: bool = False
     boot_anim_started: int = 0
+    boot_transition_active: bool = False
+    boot_transition_started: int = 0
+    # `lastEngineFrame`: when a 0x201 frame last landed. `None` = none has (the boot
+    # animation then runs its full length unless a DEMO is forcing an rpm).
+    last_engine_frame_ms: Optional[int] = None
     _scan_position: int = 0
     _scan_direction: int = 1
     _scan_last: int = 0
@@ -610,6 +693,19 @@ class LedEngine:
             return False
         return True
 
+    def boot_live_data(self, now_ms: int) -> bool:
+        """Mirror of `bootHasLiveData()`: a real reading is on hand.
+
+        0x201 arriving is the test - it is what the strip exists to mirror - plus the
+        window's slack, and a DEMO outranks it because that is how the bar is shown
+        without a bus. A stamp of 0 is "no frame yet" (the stamp is a millis value that
+        starts at zero), exactly as `lastEngineFrame` is in the firmware.
+        """
+        if self.demo_rpm is not None:
+            return True
+        return (self.can_initialized and bool(self.last_engine_frame_ms)
+                and (now_ms - self.last_engine_frame_ms) < BOOT_LIVE_WINDOW_MS)
+
     # -- the frame -----------------------------------------------------------
 
     def frame(self, now_ms: int) -> List[RGB]:
@@ -622,9 +718,16 @@ class LedEngine:
 
         if self.boot_anim_active:
             elapsed = now_ms - self.boot_anim_started
-            if elapsed < BOOT_ANIM_MS:
+            if elapsed < BOOT_ANIM_MS and not self.boot_live_data(now_ms):
                 return boot_anim_frame(elapsed, cfg)
             self.boot_anim_active = False
+            self.boot_transition_active = True
+            self.boot_transition_started = now_ms
+        if self.boot_transition_active:
+            elapsed = now_ms - self.boot_transition_started
+            if elapsed < BOOT_HANDOFF_MS:
+                return boot_transition_frame(elapsed, self.rpm, cfg)
+            self.boot_transition_active = False
 
         if not cfg.enabled:
             return [(0, 0, 0)] * count
