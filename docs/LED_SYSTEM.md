@@ -314,10 +314,11 @@ is gone.
 
 The "Start RPM" slider (0–7900 rpm, default 0) sets the first stop: below it the strip is
 dark, at it the first LED lights, and the last stop is Full at RPM (default 6800). A start
-of 0 keeps the original behavior including the idle marker at 0 rpm; a start above 0 turns
-the bar off below that RPM. Start and Full are kept at least 100 rpm apart in the editor,
-and the firmware stores the start in the first ramp stop so the existing `RAMP:` line and
-EEPROM block carry it without a new field.
+of 0 keeps the idle marker at 0 rpm: one LED per fill direction (two for center-out),
+drawn in the first stop's (S1's) color; a start above 0 turns the bar off below that RPM.
+Start and Full are kept at least 100 rpm apart in the editor, and the firmware stores the
+start in the first ramp stop so the existing `RAMP:` line and EEPROM block carry it
+without a new field.
 
 ### CAN Configuration
 

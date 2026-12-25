@@ -350,18 +350,23 @@ def render_bar(rpm: int, cfg: LedConfig) -> List[RGB]:
     return frame
 
 
-def idle_frame(sequence: int, led_count: int = DEFAULT_LED_COUNT) -> List[RGB]:
-    """Mirror of the `currentRPM == 0` branch: one blue pixel per fill direction."""
+def idle_frame(sequence: int, color: RGB = (0, 0, 255),
+               led_count: int = DEFAULT_LED_COUNT) -> List[RGB]:
+    """Mirror of the `currentRPM == 0` branch: one pixel per fill direction, in `color`.
+
+    The firmware draws this marker in the first ramp stop's colour (the bottom of the
+    ramp), which defaults to blue but follows the ramp the phone sets.
+    """
     frame: List[RGB] = [(0, 0, 0)] * led_count
     if sequence == SEQ_LEFT_TO_RIGHT:
-        frame[0] = (0, 0, 255)
+        frame[0] = color
     elif sequence == SEQ_RIGHT_TO_LEFT:
-        frame[led_count - 1] = (0, 0, 255)
+        frame[led_count - 1] = color
     elif sequence == SEQ_CENTER_IN:
-        frame[led_count // 2] = (0, 0, 255)
+        frame[led_count // 2] = color
     else:
-        frame[0] = (0, 0, 255)
-        frame[led_count - 1] = (0, 0, 255)
+        frame[0] = color
+        frame[led_count - 1] = color
     return frame
 
 
@@ -546,7 +551,8 @@ class LedEngine:
 
         start_rpm = cfg.ramp[0][0] if cfg.ramp else 0
         if self.rpm == 0 and start_rpm == 0:
-            return idle_frame(cfg.sequence, count)
+            return idle_frame(cfg.sequence, cfg.ramp[0][1] if cfg.ramp else (0, 0, 255),
+                              count)
 
         return render_bar(self.rpm, cfg)
 

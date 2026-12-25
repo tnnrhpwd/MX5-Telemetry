@@ -1127,7 +1127,7 @@ inline void renderBar(uint16_t rpm) {
 // CAN-offline pattern: two edge pixels blinking orange once a second.
 //
 // This exists because "the CAN controller never came up" used to look *exactly* like a
-// healthy engine at 0 rpm: both ended in the blue two-pixel idle state, and the build
+// healthy engine at 0 rpm: both ended in a two-pixel idle state, and the build
 // ships with serial debug off, so nothing anywhere said which one it was. Diagnosing
 // "the strip is always blue" then means guessing at wiring instead of reading the strip.
 inline void drawCanOffline() {
@@ -1247,7 +1247,9 @@ inline void updateLEDs() {
     }
     
     // Below the configured start RPM the strip is dark. When start is 0 (the default)
-    // keep the original idle marker: RPM = 0 shows a single blue LED per sequence.
+    // keep the original idle marker: RPM = 0 shows one LED per sequence, in the bottom
+    // stop's color - it is the first stop of the ramp, not a fixed blue, so an all-red
+    // ramp shows red at idle instead of two blue pixels.
     const uint16_t rampStart = rampStops[0].rpm;
     if (rampStart > 0 && paintRPM < rampStart) {
         strip.clear();
@@ -1256,20 +1258,23 @@ inline void updateLEDs() {
     }
     if (rampStart == 0 && currentRPM == 0) {
         strip.clear();
+        const uint8_t idleR = rampStops[0].r;
+        const uint8_t idleG = rampStops[0].g;
+        const uint8_t idleB = rampStops[0].b;
         switch (ledSequence) {
             case SEQ_LEFT_TO_RIGHT:
-                SET_LED(0, 0, 0, 255);  // Left edge only
+                SET_LED(0, idleR, idleG, idleB);  // Left edge only
                 break;
             case SEQ_RIGHT_TO_LEFT:
-                SET_LED(LED_COUNT - 1, 0, 0, 255);  // Right edge only
+                SET_LED(LED_COUNT - 1, idleR, idleG, idleB);  // Right edge only
                 break;
             case SEQ_CENTER_IN:
-                SET_LED(LED_COUNT / 2, 0, 0, 255);  // Center only
+                SET_LED(LED_COUNT / 2, idleR, idleG, idleB);  // Center only
                 break;
             case SEQ_CENTER_OUT:
             default:
-                SET_LED(0, 0, 0, 255);
-                SET_LED(LED_COUNT - 1, 0, 0, 255);  // Both edges
+                SET_LED(0, idleR, idleG, idleB);
+                SET_LED(LED_COUNT - 1, idleR, idleG, idleB);  // Both edges
                 break;
         }
         showIfChanged();

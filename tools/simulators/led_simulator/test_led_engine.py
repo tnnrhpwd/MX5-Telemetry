@@ -205,15 +205,25 @@ def test_lowering_full_at_makes_the_bar_longer_for_the_same_rpm():
 
 # -- idle, shift, offline, bench patterns -------------------------------------
 
-def test_idle_frame_puts_one_blue_pixel_per_fill_direction():
-    assert engine.idle_frame(SEQ_CENTER_OUT, 20)[0] == (0, 0, 255)
-    assert engine.idle_frame(SEQ_CENTER_OUT, 20)[19] == (0, 0, 255)
-    assert sum(1 for c in engine.idle_frame(SEQ_CENTER_OUT, 20) if c != BLACK) == 2
+def test_idle_frame_puts_the_bottom_stop_colour_on_one_pixel_per_fill_direction():
+    red = (255, 0, 0)
+    assert engine.idle_frame(SEQ_CENTER_OUT, red, 20)[0] == red
+    assert engine.idle_frame(SEQ_CENTER_OUT, red, 20)[19] == red
+    assert sum(1 for c in engine.idle_frame(SEQ_CENTER_OUT, red, 20) if c != BLACK) == 2
 
-    assert engine.idle_frame(SEQ_LEFT_TO_RIGHT, 20)[:2] == [(0, 0, 255), BLACK]
-    assert engine.idle_frame(SEQ_RIGHT_TO_LEFT, 20)[19] == (0, 0, 255)
+    assert engine.idle_frame(SEQ_LEFT_TO_RIGHT, (0, 0, 255), 20)[:2] == [(0, 0, 255), BLACK]
+    assert engine.idle_frame(SEQ_RIGHT_TO_LEFT, (0, 0, 255), 20)[19] == (0, 0, 255)
     # The firmware indexes LED_COUNT/2 for this one, i.e. 10, not 9.
-    assert engine.idle_frame(SEQ_CENTER_IN, 20)[10] == (0, 0, 255)
+    assert engine.idle_frame(SEQ_CENTER_IN, (0, 0, 255), 20)[10] == (0, 0, 255)
+
+
+def test_the_idle_marker_follows_the_first_stop_of_the_ramp():
+    # An all-red ramp must show red at zero rpm, not the firmware's old fixed blue marker.
+    red = (255, 0, 0)
+    cfg = LedConfig(ramp=((0, red), (1400, red), (2800, red), (4500, red),
+                          (5800, red), (6800, red)))
+    elf = LedEngine(cfg=cfg, rpm=0)
+    assert set(elf.frame(0)) == {BLACK, red}
 
 
 def test_shift_light_blinks_at_the_configured_rate():
