@@ -165,6 +165,9 @@ class FakeSettings:
         self.clutch_display_mode = 0
         self.theme_scheme = 'aurora'
         self.theme_dark = True
+        self.theme_color_a = ''
+        self.theme_color_b = ''
+        self.overview_follow_scheme = 0
 
 
 class FakeSwc:
@@ -463,6 +466,41 @@ def test_status_reports_the_led_settings_block():
     for key in ('led_enabled', 'led_color_mode', 'led_brightness', 'led_theme_dim',
                 'led_ramp', 'led_shift_rpm', 'led_shift_hz', 'led_shift_color'):
         assert key in settings, "missing setting %r" % key
+
+
+def test_custom_scheme_colors_are_validated_and_exposed_in_status():
+    """The Custom scheme is two rrggbb seeds; malformed colours are a bad request."""
+    app, _, _, session = build()
+    hello(session)
+    assert ask(session, id=50, op='setting', name='theme_scheme',
+               value='custom')['data']['success'] is True
+    reply_a = ask(session, id=51, op='setting', name='theme_color_a', value='FF0000')
+    reply_b = ask(session, id=52, op='setting', name='theme_color_b', value='#ff0000')
+    assert reply_a['data']['success'] is True
+    assert reply_b['data']['success'] is True
+    assert app.settings.theme_color_a == 'ff0000'
+    assert app.settings.theme_color_b == 'ff0000'
+    for request_id, bad in enumerate(('red', 'ff00', 'zzzzzz'), start=53):
+        reply = ask(session, id=request_id, op='setting', name='theme_color_a', value=bad)
+        assert reply['data']['success'] is False, bad
+    assert app.settings.theme_color_a == 'ff0000'
+
+    settings = ask(session, id=56, op='status')['data']['settings']
+    assert settings['theme_scheme'] == 'custom'
+    assert settings['theme_color_a'] == 'ff0000'
+    assert settings['theme_color_b'] == 'ff0000'
+
+
+def test_overview_follow_scheme_is_a_boolean_setting_in_status():
+    app, _, _, session = build()
+    hello(session)
+    assert ask(session, id=60, op='setting', name='overview_follow_scheme',
+               value=1)['data']['success'] is True
+    assert app.settings.overview_follow_scheme == 1
+    assert ask(session, id=61, op='status')['data']['settings']['overview_follow_scheme'] == 1
+    assert ask(session, id=62, op='setting', name='overview_follow_scheme',
+               value=2)['data']['success'] is False
+    assert app.settings.overview_follow_scheme == 1
 
 
 def test_led_command_forwards_a_bench_command():

@@ -27,6 +27,9 @@ SCREEN_COUNT = 8
 THEME_SCHEMES = (
     'aurora', 'crimson', 'emerald', 'sakura', 'midnight', 'sunset',
     'ocean', 'cyberpunk', 'monokai', 'usa', 'forest', 'neutral',
+    # User-picked pair of seed colours; the two hex values travel in
+    # theme_color_a / theme_color_b and reach the display in the THEME line.
+    'custom',
 )
 
 
@@ -121,6 +124,9 @@ class LinkService:
                 'clutch_display_mode': app.settings.clutch_display_mode,
                 'theme_scheme': app.settings.theme_scheme,
                 'theme_dark': app.settings.theme_dark,
+                'theme_color_a': getattr(app.settings, 'theme_color_a', ''),
+                'theme_color_b': getattr(app.settings, 'theme_color_b', ''),
+                'overview_follow_scheme': getattr(app.settings, 'overview_follow_scheme', 0),
             },
         }
 
@@ -345,6 +351,17 @@ class LinkService:
                 app.settings.theme_scheme = scheme
             elif name == 'theme_dark':
                 app.settings.theme_dark = _truthy(value)
+            elif name in ('theme_color_a', 'theme_color_b'):
+                color = str(value).strip().lower().lstrip('#')
+                if len(color) != 6:
+                    return {'success': False, 'error': '%s must be rrggbb' % name}, 400
+                try:
+                    int(color, 16)
+                except ValueError:
+                    return {'success': False, 'error': '%s is not hex' % name}, 400
+                setattr(app.settings, name, color)
+            elif name == 'overview_follow_scheme':
+                app.settings.overview_follow_scheme = parse_setting_value(name, value)
             else:
                 return {'success': False, 'error': 'Unknown setting'}, 400
 

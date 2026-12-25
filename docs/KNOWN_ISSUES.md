@@ -173,12 +173,21 @@ and boots dark when the phone has never connected.
 
 - `ui_core.h` colours became a runtime `ThemePalette` (`COLOR_BG`, `MX5_*` are now
   macros over `g_theme`, so every existing call site follows the theme).
-- `ui_core.cpp` carries the same 12 schemes as `Palette.SCHEMES`, plus dark/light
-  derivation and light-mode contrast adjustments.
-- `main.cpp` handles `THEME:<scheme>,<0|1>`, persists it in NVS (`theme` namespace), and
-  loads it before the boot animation. No stored theme ⇒ dark aurora.
-- `MainActivity` pushes `theme_scheme` / `theme_dark` to the Pi on every change and at
-  start-up; `link_service.update_setting` mirrors it and re-syncs the ESP32.
+- `ui_core.cpp` carries the same 12 schemes as `Palette.SCHEMES`, plus a **Custom**
+  scheme built from two owner-picked seed colours (`Palette.customColorA/B`, settings
+  `theme_color_a` / `theme_color_b`), dark/light derivation and light-mode contrast
+  adjustments.
+- `main.cpp` handles `THEME:<scheme>,<0|1>[,<rrggbb>,<rrggbb>]` (the two colours are
+  present only for Custom), persists the scheme, mode and custom pair in NVS (`theme`
+  namespace), and loads them before the boot animation. No stored theme ⇒ dark aurora.
+- `MainActivity` pushes `theme_scheme` / `theme_dark` (and the Custom pair) to the Pi on
+  every change and at start-up; `link_service.update_setting` mirrors it and re-syncs the
+  ESP32. Settings also has an **Overview page** setting (`overview_follow_scheme`,
+  0 = Default, 1 = Follow scheme): when following, the round display Overview and the
+  phone Overview colour every reading from the scheme's two seeds — RPM, speed, gear,
+  battery and oil at any level, and every gear-ladder RPM figure — while only hot
+  coolant, low fuel/range and MPG warnings keep their semantic colours (Default keeps
+  the original palette and all semantic colours).
 - The Pi only forwards a theme it has actually received (`theme_scheme` starts empty).
   A Pi restart therefore cannot overwrite the display's stored theme with a default —
   the authority stays with the phone, and the display keeps its last known theme.

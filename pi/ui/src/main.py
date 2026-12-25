@@ -327,6 +327,12 @@ class Settings:
     # keeps its dark default.
     theme_scheme: str = ""
     theme_dark: bool = True
+    # The Custom scheme's two seed colours, "rrggbb". Sent to the display with
+    # the THEME line only while theme_scheme is "custom".
+    theme_color_a: str = ""
+    theme_color_b: str = ""
+    # Overview page colours: 0 = default semantic colours, 1 = follow the scheme.
+    overview_follow_scheme: int = 0
 
 
 # Non-LED settings persisted to state/settings.json. LED keys have their own
@@ -336,6 +342,7 @@ SETTINGS_PERSISTED_KEYS = (
     'brightness', 'volume', 'shift_rpm', 'redline_rpm', 'use_mph',
     'tire_low_psi', 'tire_high_psi', 'coolant_warn_f',
     'clutch_display_mode', 'theme_scheme', 'theme_dark',
+    'theme_color_a', 'theme_color_b', 'overview_follow_scheme',
 )
 
 
@@ -1266,6 +1273,9 @@ class PiDisplayApp:
                 changed = True
             elif name == "clutch_display_mode":
                 self.settings.clutch_display_mode = parse_setting_value(name, text)
+                changed = True
+            elif name == "overview_follow_scheme":
+                self.settings.overview_follow_scheme = parse_setting_value(name, text)
                 changed = True
             elif name == "demo_mode":
                 new_demo = truthy

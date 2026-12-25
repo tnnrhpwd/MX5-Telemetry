@@ -9,6 +9,8 @@ import android.widget.TextView;
 public class OverviewScreen extends Screen {
 
     private Host host;
+    private Palette palette;
+    private boolean followScheme;
     private Ui.Stat speed, rpm, gear, coolant, fuel, range, volts, mpg;
     private Ui.Bar fuelBar;
     private GearRpmView ladder;
@@ -32,6 +34,11 @@ public class OverviewScreen extends Screen {
     @Override
     public View build(Context c, Palette p, Host h) {
         host = h;
+        palette = p;
+        // Overview colour mode. Default keeps the plain text/severity palette; Follow
+        // scheme paints every reading from the scheme's two seeds, RPM and battery at
+        // every level included, while hot-coolant warnings keep their semantic colour.
+        followScheme = h != null && h.overviewFollowScheme();
         panel = new Ui.Panel(c, p, "TELEMETRY", "Overview", p.accent);
 
         speed = new Ui.Stat(c, p, "SPEED", "mph");
@@ -45,6 +52,19 @@ public class OverviewScreen extends Screen {
         volts = new Ui.Stat(c, p, "BATTERY", "V");
         mpg = new Ui.Stat(c, p, "AVG", "mpg");
         panel.body.addView(gridFill(c, fuel, range, volts, mpg));
+
+        if (followScheme) {
+            // Alternate the two seeds so both colours of the scheme are visible, and
+            // the eye still separates neighbouring tiles.
+            speed.setNormalColor(p.accent);
+            rpm.setNormalColor(p.primary);
+            gear.setNormalColor(p.accent);
+            coolant.setNormalColor(p.primary);
+            fuel.setNormalColor(p.primary);
+            range.setNormalColor(p.accent);
+            volts.setNormalColor(p.primary);
+            mpg.setNormalColor(p.accent);
+        }
 
         fuelBar = new Ui.Bar(c, p, "Fuel level", p.primary);
         // The bar is a gauge rather than a readout, so it gets its own band below a
@@ -69,7 +89,13 @@ public class OverviewScreen extends Screen {
         panel.body.addView(ladderHead, topMargin(c, 8));
 
         ladder = new GearRpmView(c);
-        ladder.setColors(p.text, p.textDim, p.tile, p.accent, p.accentWash(), p.good, p.bad);
+        // Follow mode paints every ladder RPM figure with the scheme (bands ignored);
+        // Default keeps the sweet-spot green, over-rev red and dim lugging colours.
+        ladder.setColors(followScheme ? p.primary : p.text, p.textDim, p.tile, p.accent,
+                p.accentWash(), p.good, p.bad);
+        if (followScheme) {
+            ladder.setFollowRpmColor(p.primary);
+        }
         panel.body.addView(ladder, topMargin(c, 4));
 
         return panel;
@@ -97,12 +123,19 @@ public class OverviewScreen extends Screen {
         boolean mph = host == null || host.useMph();
         speed.set(String.valueOf(t.speedForDisplay(mph)));
         speed.setUnit(mph ? "mph" : "km/h");
-        rpm.setLevel(String.valueOf(t.rpm), t.rpm >= 6500 ? Ui.Stat.FAULT : Ui.Stat.OK);
+        // Follow scheme: RPM and battery are the scheme colour whatever their level.
+        // Default keeps the redline fault and the low-voltage caution.
+        if (followScheme) {
+            rpm.set(String.valueOf(t.rpm));
+        } else {
+            rpm.setLevel(String.valueOf(t.rpm), t.rpm >= 6500 ? Ui.Stat.FAULT : Ui.Stat.OK);
+        }
 
         // One reverse rule for every screen - see Telemetry.isReverse(). It used to be
         // re-implemented here, and the copy that put neutral first is why the in-motion
-        // screen could say "N" while the car backed up.
-        gear.set(t.gearText(), gearColor(t));
+        // screen could say "N" while the car backed up. Following the scheme replaces
+        // the Pi's RPM-band gear colour with the active accent.
+        gear.set(t.gearText(), followScheme && palette != null ? palette.accent : gearColor(t));
         gear.setUnit(t.gearEstimated ? "est" : "");
 
         coolant.setLevel(String.valueOf(t.coolantTempF),
@@ -110,8 +143,12 @@ public class OverviewScreen extends Screen {
 
         fuel.set(String.valueOf(Math.round(t.fuelLevelPercent)));
         range.set(String.valueOf(t.rangeMiles));
-        volts.setLevel(String.format("%.1f", t.voltage),
-                t.voltage > 0 && t.voltage < 12.0 ? Ui.Stat.CAUTION : Ui.Stat.OK);
+        if (followScheme) {
+            volts.set(String.format("%.1f", t.voltage));
+        } else {
+            volts.setLevel(String.format("%.1f", t.voltage),
+                    t.voltage > 0 && t.voltage < 12.0 ? Ui.Stat.CAUTION : Ui.Stat.OK);
+        }
         // An EPA placeholder is not a measurement; say so instead of dressing it up.
         // It goes in the unit slot so the 25sp value still fits the Overview tile.
         mpg.set(String.format("%.1f", t.averageMpg));

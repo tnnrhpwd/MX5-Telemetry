@@ -48,9 +48,17 @@ A 2008 Mazda MX-5 NC with real-time telemetry and driver feedback:
   brightness. Firmware, simulator, Pi parser and mimic stay in sync via
   `tools/simulators/led_simulator/test_settings_parity.py`, `wire_check.py` and
   `parity_check.py`.
-- **Settings scheme picker:** all 12 schemes live in one 3-column grid at the top of
-  Settings (`SettingsScreen.schemePicker` + mimic `.scheme-grid`). The drawer Scheme row
-  and car-canvas Scheme chip open Settings instead of cycling one click at a time.
+- **Settings scheme picker:** all 12 schemes plus **Custom** live in one 3-column grid at
+  the top of Settings (`SettingsScreen.schemePicker` + mimic `.scheme-grid`). Custom
+  reveals two HSV seed-colour rows (`theme_color_a` / `theme_color_b`, mirrored to the
+  Pi/ESP32 in the `THEME:` line). The drawer Scheme row and car-canvas Scheme chip open
+  Settings instead of cycling one click at a time.
+- **Overview colour mode:** Settings → Overview page has `overview_follow_scheme`
+  (0 Default / 1 Follow scheme). Follow repaints every Overview reading from the
+  scheme's two seeds on both the Android Overview and the ESP32 Overview — oil, battery
+  and every gear-ladder RPM figure included, at any level or band; only hot-coolant,
+  low-fuel/range and MPG warnings keep semantic colours. Default keeps the original
+  palette and every semantic colour. The background stays the mode's dark/light surface.
 - **Status hierarchy:** the label is the loud element, the state is a small tinted pill.
   Status tiles use `Ui.Stat.asStatus()` (System, Roof firmware/port/state, Engine oil,
   TPMS seen); warning lamps use the `DiagnosticsScreen.Lamp` / mimic `.lamp` row with a

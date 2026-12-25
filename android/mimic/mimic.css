@@ -509,6 +509,9 @@ html, body {
 .caution { color: var(--warn); }
 .fault { color: var(--bad); }
 .dim { color: var(--text-dim); }
+/* Overview "Follow scheme": routine values take the scheme's two seeds. */
+.value.accent { color: var(--accent); }
+.value.primary { color: var(--primary); }
 
 /* ------------------------------------------------------------------------ bars */
 
@@ -1145,6 +1148,10 @@ html, body { background: #070a10; }
 }
 .gear-cell .g { font-size: var(--type-eyebrow); font-weight: 700; color: var(--text-dim); }
 .gear-cell .r { font-size: var(--type-label); font-weight: 700; font-variant-numeric: tabular-nums; }
+/* Follow scheme: every ladder RPM figure uses the scheme (primary seed; the engaged
+   gear keeps the accent), whatever its sweet-spot / over-rev band. */
+.gear-wrap.follow .gear-cell .r { color: var(--primary); }
+.gear-wrap.follow .gear-cell.on .g, .gear-wrap.follow .gear-cell.on .r { color: var(--accent); }
 .gear-cell.sweet .r { color: var(--good); }
 .gear-cell.over .r { color: var(--bad); }
 .gear-cell.on { background: var(--wash-accent); border-color: var(--accent); }

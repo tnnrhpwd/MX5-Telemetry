@@ -469,7 +469,7 @@ public final class Ui {
         private final TextView value;
         private final TextView unit;
         private final TextView caption;
-        private final int normalColor;
+        private int normalColor;
         private final int cautionColor;
         private final int faultColor;
         private boolean statusMode;
@@ -552,9 +552,21 @@ public final class Ui {
             value.setTypeface(bold());
         }
 
+        /**
+         * Recolour the normal (OK / plain reading) value. The Overview's "follow the
+         * colour scheme" mode uses this to paint routine numbers from the scheme while
+         * caution and fault colours stay semantic. Call before/with the next bind.
+         */
+        public void setNormalColor(int color) {
+            normalColor = color;
+        }
+
         public void set(String text) {
             value.setText(text);
             applyStatusPill(normalColor);
+            if (!statusMode) {
+                value.setTextColor(normalColor);
+            }
         }
 
         public void set(String text, int color) {

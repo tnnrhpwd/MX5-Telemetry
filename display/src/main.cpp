@@ -1252,18 +1252,46 @@ void parseCommand(String cmd) {
             Serial.printf("TEL: ERROR - Not enough fields (got %d, need 6)\n", idx);
         }
     }
-    // Theme mirrored from the phone app (format: THEME:<scheme>,<0|1>)
+    // Theme mirrored from the phone app.
+    // Format: THEME:<scheme>,<0|1>[,<rrggbb>,<rrggbb>]
+    // The last two colours are only present for the Custom scheme; a preset id
+    // never carries them.
     else if (cmd.startsWith("THEME:")) {
         String rest = cmd.substring(6);
-        int comma = rest.indexOf(',');
-        String scheme = (comma >= 0) ? rest.substring(0, comma) : rest;
-        bool dark = (comma >= 0) ? (rest.substring(comma + 1).toInt() != 0) : true;
+        String parts[4];
+        int count = 0;
+        int start = 0;
+        for (int i = 0; i <= (int)rest.length() && count < 4; i++) {
+            if (i == (int)rest.length() || rest[i] == ',') {
+                parts[count++] = rest.substring(start, i);
+                start = i + 1;
+            }
+        }
+        String scheme = (count >= 1) ? parts[0] : String("");
+        bool dark = (count >= 2) ? (parts[1].toInt() != 0) : true;
+        uint32_t customA = 0xFFFFFFFFu;
+        uint32_t customB = 0xFFFFFFFFu;
+        if (count >= 4) {
+            String ha = parts[2]; ha.trim(); ha.replace("#", "");
+            String hb = parts[3]; hb.trim(); hb.replace("#", "");
+            if (ha.length() == 6 && hb.length() == 6) {
+                char* endA = nullptr;
+                char* endB = nullptr;
+                unsigned long va = strtoul(ha.c_str(), &endA, 16);
+                unsigned long vb = strtoul(hb.c_str(), &endB, 16);
+                if (endA && *endA == '\0' && endB && *endB == '\0') {
+                    customA = (uint32_t)va & 0xFFFFFFu;
+                    customB = (uint32_t)vb & 0xFFFFFFu;
+                }
+            }
+        }
 
-        applyTheme(scheme.c_str(), dark);
+        applyTheme(scheme.c_str(), dark, customA, customB);
         saveThemeToNVS();
         needsFullRedraw = true;
         needsRedraw = true;
-        Serial.printf("THEME applied: %s (%s)\n", themeScheme, themeDark ? "dark" : "light");
+        Serial.printf("THEME applied: %s (%s)%s\n", themeScheme, themeDark ? "dark" : "light",
+                      strcmp(themeScheme, "custom") == 0 ? " custom" : "");
     }
     else if (cmd == "PING") {
         telemetry.connected = true;
@@ -1410,23 +1438,30 @@ void parseSettingsCommand(String data) {
             changed = true;
         }
     }
+    else if (name == "overview_follow_scheme") {
+        bool follow = (value == "1" || value == "true");
+        if (follow != settings.overviewFollowScheme) {
+            settings.overviewFollowScheme = follow;
+            changed = true;
+        }
+    }
     
     if (changed) {
         Serial.printf("OK:SET:%s=%s\n", name.c_str(), value.c_str());
-        // Redraw settings screen if we're on it
-        if (currentScreen == SCREEN_SETTINGS) {
-            needsRedraw = true;
-            needsFullRedraw = true;
-        }
+        // Any setting can change what the current page draws (units, colours,
+        // thresholds), so repaint the whole frame rather than only Settings.
+        needsRedraw = true;
+        needsFullRedraw = true;
     }
 }
 
 // Send all current settings to Pi (for initial sync)
 void sendAllSettingsToPI() {
-    Serial.printf("SETTINGS:brightness=%d,volume=%d,shift_rpm=%d,redline_rpm=%d,use_mph=%d,tire_low_psi=%.1f,coolant_warn=%d,demo_mode=%d,timeout=%d,led_sequence=%d\n",
+    Serial.printf("SETTINGS:brightness=%d,volume=%d,shift_rpm=%d,redline_rpm=%d,use_mph=%d,tire_low_psi=%.1f,coolant_warn=%d,demo_mode=%d,timeout=%d,led_sequence=%d,overview_follow_scheme=%d\n",
                   settings.brightness, settings.volume, settings.shiftRPM, settings.redlineRPM,
                   settings.useMPH ? 1 : 0, settings.tireLowPSI, settings.coolantWarnF,
-                  settings.demoMode ? 1 : 0, settings.screenTimeout, settings.ledSequence);
+                  settings.demoMode ? 1 : 0, settings.screenTimeout, settings.ledSequence,
+                  settings.overviewFollowScheme ? 1 : 0);
 }
 
 // ============================================================================
@@ -1743,6 +1778,8 @@ void saveThemeToNVS() {
     themePrefs.begin("theme", false);
     themePrefs.putString("scheme", themeScheme);
     themePrefs.putBool("dark", themeDark);
+    themePrefs.putUInt("customA", themeCustomA);
+    themePrefs.putUInt("customB", themeCustomB);
     themePrefs.end();
 }
 
@@ -1750,6 +1787,8 @@ void loadThemeFromNVS() {
     themePrefs.begin("theme", true);
     String scheme = themePrefs.getString("scheme", "");
     bool dark = themePrefs.getBool("dark", true);
+    uint32_t customA = themePrefs.getUInt("customA", themeCustomA);
+    uint32_t customB = themePrefs.getUInt("customB", themeCustomB);
     themePrefs.end();
 
     if (scheme.length() == 0) {
@@ -1759,7 +1798,7 @@ void loadThemeFromNVS() {
         return;
     }
 
-    applyTheme(scheme.c_str(), dark);
+    applyTheme(scheme.c_str(), dark, customA, customB);
     Serial.printf("THEME: loaded %s (%s) from NVS\n", themeScheme, themeDark ? "dark" : "light");
 }
 

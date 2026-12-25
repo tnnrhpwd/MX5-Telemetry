@@ -48,6 +48,44 @@ public final class Palette {
             new Scheme("neutral", "Neutral", 0xFF808080, 0xFF808080)
     };
 
+    /** Id of the user-picked two-colour scheme; it lives beside SCHEMES, not inside it. */
+    public static final String CUSTOM_ID = "custom";
+
+    /**
+     * The Custom scheme's two seed colours, kept here so {@link #of(String, boolean)} and the
+     * UI derive the whole palette from them exactly like a preset. MainActivity restores the
+     * persisted pair at startup and calls {@link #setCustomColors(int, int)} when the owner
+     * picks a new one.
+     */
+    private static int customA = 0xFF00C1C1;
+    private static int customB = 0xFFFF379B;
+
+    public static void setCustomColors(int a, int b) {
+        customA = 0xFF000000 | (a & 0x00FFFFFF);
+        customB = 0xFF000000 | (b & 0x00FFFFFF);
+    }
+
+    public static int customColorA() {
+        return customA;
+    }
+
+    public static int customColorB() {
+        return customB;
+    }
+
+    /** The scheme for an id: a preset, or the user's Custom pair. */
+    public static Scheme scheme(String id) {
+        if (CUSTOM_ID.equals(id)) {
+            return new Scheme(CUSTOM_ID, "Custom", customA, customB);
+        }
+        return SCHEMES[indexOf(id)];
+    }
+
+    /** Display name for any scheme id, including Custom. */
+    public static String nameOf(String id) {
+        return scheme(id).name;
+    }
+
     public static int indexOf(String id) {
         for (int i = 0; i < SCHEMES.length; i++) {
             if (SCHEMES[i].id.equals(id)) {
@@ -107,7 +145,7 @@ public final class Palette {
     }
 
     public static Palette of(String schemeId, boolean dark) {
-        Scheme s = SCHEMES[indexOf(schemeId)];
+        Scheme s = scheme(schemeId);
         // Dark pages want brighter seeds, light pages want deeper ones, exactly as
         // the webapp's per-mode lightness targets do.
         float amt = 0.18f;

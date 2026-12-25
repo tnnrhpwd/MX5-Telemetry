@@ -60,12 +60,25 @@
 
   function hexToInt(h) { return parseInt(h, 16) >>> 0; }
 
+  /** Lowercase rrggbb, or the fallback when the input is not one. */
+  function normHex(v, fallback) {
+    var s = String(v || '').trim().toLowerCase().replace('#', '');
+    return /^[0-9a-f]{6}$/.test(s) ? s : fallback;
+  }
+
   // ---------------------------------------------------------------------- palette
 
-  function palette(schemeId, dark) {
+  function palette(schemeId, dark, customA, customB) {
     var s = null;
-    for (var i = 0; i < T.schemes.length; i++) {
-      if (T.schemes[i].id === schemeId) { s = T.schemes[i]; }
+    if (schemeId === 'custom') {
+      // Mirrors Palette.scheme("custom"): the owner's pair stands in for a preset's seeds.
+      s = { id: 'custom', name: 'Custom',
+            a: '0xff' + normHex(customA, '00c1c1'),
+            b: '0xff' + normHex(customB, 'ff379b') };
+    } else {
+      for (var i = 0; i < T.schemes.length; i++) {
+        if (T.schemes[i].id === schemeId) { s = T.schemes[i]; }
+      }
     }
     if (!s) { s = T.schemes[0]; }
 
@@ -307,7 +320,9 @@
   /** Every scheme in one grid; mirrors SettingsScreen.schemePicker(). */
   function schemeGrid(opts) {
     var grid = el('div', 'scheme-grid');
-    T.schemes.forEach(function (s) {
+    var all = T.schemes.concat([{ id: 'custom', name: 'Custom',
+      a: '0xff' + opts.customA, b: '0xff' + opts.customB }]);
+    all.forEach(function (s) {
       var on = s.id === opts.scheme;
       var cell = el('div', 'scheme-option' + (on ? ' on' : ''));
       cell.dataset.scheme = s.id;
@@ -321,6 +336,23 @@
       cell.appendChild(el('div', 'scheme-name', s.name));
       grid.appendChild(cell);
     });
+    if (opts.scheme === 'custom') {
+      // Mirrors SettingsScreen's two colour rows under the grid when Custom is active.
+      var wrap = el('div');
+      wrap.style.gridColumn = '1 / -1';
+      [['COLOR A', opts.customA, 'customA'], ['COLOR B', opts.customB, 'customB']]
+        .forEach(function (c) {
+          var row = colorRow(c[0], c[1]);
+          var input = row.querySelector('input');
+          input.addEventListener('change', function () {
+            var change = {};
+            change[c[2]] = input.value.slice(1);
+            renderWith(change);
+          });
+          wrap.appendChild(row);
+        });
+      grid.appendChild(wrap);
+    }
     return grid;
   }
 
@@ -527,8 +559,8 @@
    * the same current / sweet-spot / over-rev rules.
    */
   var GEAR_RATIOS = [0, 3.760, 2.269, 1.645, 1.187, 1.000, 0.843];
-  function gearLadder(o) {
-    var wrap = el('div', 'gear-wrap');
+  function gearLadder(o, follow) {
+    var wrap = el('div', 'gear-wrap' + (follow ? ' follow' : ''));
     var head = el('div', 'gear-head');
     head.appendChild(el('div', 'gear-title', 'RPM BY GEAR'));
     head.appendChild(el('div', 'gear-hint', o ? 'waiting for speed' : 'at this speed'));
@@ -562,24 +594,27 @@
     {
       id: 'overview', rail: 'Overview', title: 'Overview', eyebrow: 'Telemetry',
       accent: 'accent',
-      build: function (o, narrow) {
+      build: function (o, narrow, opts) {
         var p = panel('Overview', 'TELEMETRY', 'accent');
+        // Mirrors OverviewScreen's Follow-scheme mode: routine values alternate the
+        // two scheme seeds; warnings/cautions keep their ok/caution/fault classes.
+        var follow = !!(opts && opts.follow);
         p.body.appendChild(tileRow([
-          tile('SPEED', o ? OFF : '38', o ? 'mph' : 'mph', o ? 'dim' : null),
-          tile('RPM', o ? OFF : '3120', '', o ? 'dim' : null),
-          tile('GEAR', o ? OFF : '4', o ? '' : 'est', o ? 'dim' : null),
-          tile('COOLANT', o ? OFF : '188', o ? '\u00b0F' : '\u00b0F', o ? 'dim' : null)
+          tile('SPEED', o ? OFF : '38', o ? 'mph' : 'mph', o ? 'dim' : (follow ? 'accent' : null)),
+          tile('RPM', o ? OFF : '3120', '', o ? 'dim' : (follow ? 'primary' : null)),
+          tile('GEAR', o ? OFF : '4', o ? '' : 'est', o ? 'dim' : (follow ? 'accent' : null)),
+          tile('COOLANT', o ? OFF : '188', o ? '\u00b0F' : '\u00b0F', o ? 'dim' : (follow ? 'primary' : null))
         ], !narrow));
         p.body.appendChild(tileRow([
-          tile('FUEL', o ? OFF : '62', o ? '%' : '%', o ? 'dim' : null),
-          tile('RANGE', o ? OFF : '218', o ? 'mi' : 'mi', o ? 'dim' : null),
-          tile('BATTERY', o ? OFF : '14.2', o ? 'V' : 'V', o ? 'dim' : null),
-          tile('AVG', o ? OFF : '27.4', o ? 'mpg' : 'mpg', o ? 'dim' : null)
+          tile('FUEL', o ? OFF : '62', o ? '%' : '%', o ? 'dim' : (follow ? 'primary' : null)),
+          tile('RANGE', o ? OFF : '218', o ? 'mi' : 'mi', o ? 'dim' : (follow ? 'accent' : null)),
+          tile('BATTERY', o ? OFF : '14.2', o ? 'V' : 'V', o ? 'dim' : (follow ? 'primary' : null)),
+          tile('AVG', o ? OFF : '27.4', o ? 'mpg' : 'mpg', o ? 'dim' : (follow ? 'accent' : null))
         ], !narrow));
         var fuel = el('div', 'bars-strip');
         fuel.appendChild(barBlock('Fuel level', o ? 0 : 62, o ? '\u2013' : '62%'));
         p.body.appendChild(fuel);
-        p.body.appendChild(gearLadder(o));
+        p.body.appendChild(gearLadder(o, follow));
         return p;
       }
     },
@@ -788,6 +823,8 @@
         left.style.cssText = 'flex:1 1 0; display:flex; flex-direction:column; min-width:0;';
         left.appendChild(sectionLabel('COLOR SCHEME'));
         left.appendChild(schemeGrid(opts));
+        left.appendChild(sectionLabel('OVERVIEW PAGE'));
+        left.appendChild(chips(['Default', 'Follow scheme'], opts.follow ? 1 : 0));
         left.appendChild(sectionLabel('DISPLAY AND SOUND'));
         left.appendChild(sliderBlock('Brightness', 80, 10, 100, 'accent'));
         left.appendChild(sliderBlock('Volume', 70, 0, 100, 'accent'));
@@ -974,7 +1011,7 @@
 
   function buildDevice(opts) {
     var device = el('div', 'device');
-    var p = palette(opts.scheme, opts.mode === 'dark');
+    var p = palette(opts.scheme, opts.mode === 'dark', opts.customA, opts.customB);
     var narrow = opts.narrow;
     applyTheme(device, p, narrow);
 
@@ -1152,6 +1189,8 @@
     var q = new URLSearchParams();
     if (opts.screenIndex !== 0) { q.set('screen', SCREENS[opts.screenIndex].id); }
     if (opts.scheme !== 'aurora') { q.set('scheme', opts.scheme); }
+    if (opts.scheme === 'custom') { q.set('a', opts.customA); q.set('b', opts.customB); }
+    if (opts.follow) { q.set('follow', '1'); }
     if (opts.mode === 'light') { q.set('mode', 'light'); }
     if (opts.offline) { q.set('offline', '1'); }
     if (opts.drawer) { q.set('drawer', '1'); }
@@ -1287,6 +1326,11 @@
     return {
       screenIndex: idx,
       scheme: q.get('scheme') || 'aurora',
+      // Custom scheme seeds (?scheme=custom&a=ff0000&b=ff0000) and the Overview's
+      // "Follow scheme" setting (?follow=1), mirroring Palette custom + the setting.
+      customA: normHex(q.get('a'), '00c1c1'),
+      customB: normHex(q.get('b'), 'ff379b'),
+      follow: q.get('follow') === '1',
       mode: q.get('mode') === 'light' ? 'light' : 'dark',
       narrow: narrow,
       offline: q.get('offline') === '1',

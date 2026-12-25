@@ -68,8 +68,13 @@ extern ThemePalette g_theme;
 // Active theme identity (mirrored from the phone app; persisted in NVS)
 extern char themeScheme[16];
 extern bool themeDark;
+// The two user-picked seed colours of the "custom" scheme (0xRRGGBB). Kept
+// across scheme switches so choosing Custom again returns to the user's pair.
+extern uint32_t themeCustomA;
+extern uint32_t themeCustomB;
 
-void applyTheme(const char* scheme, bool dark);
+void applyTheme(const char* scheme, bool dark,
+                uint32_t customA = 0xFFFFFFFFu, uint32_t customB = 0xFFFFFFFFu);
 void applyDefaultTheme();
 
 // Theme enumeration. The firmware only ever applies what the phone sends; this is
@@ -224,6 +229,10 @@ struct DisplaySettings {
     bool demoMode = false;        // Demo mode toggle
     int screenTimeout = 30;       // Screen dim timeout (seconds)
     int ledSequence = SEQ_CENTER_OUT;  // LED sequence mode (1-4)
+    // Overview page colour mode: false = the semantic default (RPM ramp, cyan
+    // speed, white gear); true = every decorative element follows the active
+    // colour scheme while real warnings stay red/orange/green.
+    bool overviewFollowScheme = false;
 };
 extern DisplaySettings settings;
 

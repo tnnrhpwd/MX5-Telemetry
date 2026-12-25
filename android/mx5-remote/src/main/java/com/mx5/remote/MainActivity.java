@@ -143,6 +143,8 @@ public class MainActivity extends Activity implements Screen.Host {
     private String schemeId = "aurora";
     private boolean dark = true;
     private boolean useMph = true;
+    /** Overview page colours: false = default semantic, true = follow the scheme. */
+    private boolean overviewFollowScheme = false;
     private boolean narrow;
 
     private Screen[] screens;
@@ -204,6 +206,9 @@ public class MainActivity extends Activity implements Screen.Host {
         schemeId = prefs.getString("scheme", "aurora");
         dark = prefs.getBoolean("dark", true);
         useMph = prefs.getBoolean("use_mph", true);
+        overviewFollowScheme = prefs.getBoolean("overview_follow_scheme", false);
+        Palette.setCustomColors(prefs.getInt("scheme_color_a", Palette.customColorA()),
+                prefs.getInt("scheme_color_b", Palette.customColorB()));
         currentIndex = prefs.getInt("screen", 0);
 
         pi = PiLink.acquire();
@@ -390,7 +395,7 @@ public class MainActivity extends Activity implements Screen.Host {
         panel.addView(display);
 
         TextView scheme = drawerRow(
-                "Scheme: " + Palette.SCHEMES[Palette.indexOf(schemeId)].name + " \u203a",
+                "Scheme: " + Palette.nameOf(schemeId) + " \u203a",
                 palette.accent);
         scheme.setOnClickListener(v -> {
             closeDrawer();
@@ -950,6 +955,9 @@ public class MainActivity extends Activity implements Screen.Host {
     private void pushThemeToPi() {
         final String scheme = schemeId;
         final int darkFlag = dark ? 1 : 0;
+        final String customA = hex(Palette.customColorA());
+        final String customB = hex(Palette.customColorB());
+        final boolean custom = Palette.CUSTOM_ID.equals(scheme);
         // Following the theme is the default; the LED screen can switch it off, in which
         // case the strip keeps whatever hard colors the user picked.
         final boolean followTheme = prefs == null || prefs.getBoolean("led_follow_theme", true);
@@ -961,8 +969,17 @@ public class MainActivity extends Activity implements Screen.Host {
                 if (!pi.isConfigured()) {
                     return;
                 }
-                pi.updateSetting("theme_scheme", scheme);
-                pi.updateSetting("theme_dark", darkFlag);
+                if (custom) {
+                    // Every setting update re-pushes the display's THEME line, so the
+                    // colour pair has to be on the Pi before the scheme switches to it.
+                    pi.updateSetting("theme_color_a", customA);
+                    pi.updateSetting("theme_color_b", customB);
+                    pi.updateSetting("theme_dark", darkFlag);
+                    pi.updateSetting("theme_scheme", scheme);
+                } else {
+                    pi.updateSetting("theme_scheme", scheme);
+                    pi.updateSetting("theme_dark", darkFlag);
+                }
                 if (ramp != null) {
                     pi.updateSetting("led_ramp", ramp);
                     pi.updateSetting("led_theme_dim", darkFlag);
@@ -1101,6 +1118,17 @@ public class MainActivity extends Activity implements Screen.Host {
         if (settings != null) {
             useMph = settings.optBoolean("use_mph", useMph);
             prefs.edit().putBoolean("use_mph", useMph).apply();
+            boolean follow = settings.optInt("overview_follow_scheme",
+                    overviewFollowScheme ? 1 : 0) == 1;
+            if (follow != overviewFollowScheme) {
+                overviewFollowScheme = follow;
+                prefs.edit().putBoolean("overview_follow_scheme", follow).apply();
+                // The Overview bakes its palette into its tiles at build time; rebuild it
+                // in place when the mode changes under the driver (e.g. from the web UI).
+                if (screen instanceof OverviewScreen) {
+                    showScreen(currentIndex, false);
+                }
+            }
         }
         screen.applyStatus(status);
     }
@@ -1285,6 +1313,34 @@ public class MainActivity extends Activity implements Screen.Host {
         prefs.edit().putString("scheme", schemeId).apply();
         rebuildUi();
         pushThemeToPi();
+    }
+
+    @Override
+    public int customSchemeColorA() {
+        return Palette.customColorA();
+    }
+
+    @Override
+    public int customSchemeColorB() {
+        return Palette.customColorB();
+    }
+
+    @Override
+    public void setCustomSchemeColors(int a, int b) {
+        Palette.setCustomColors(a, b);
+        schemeId = Palette.CUSTOM_ID;
+        prefs.edit()
+                .putString("scheme", schemeId)
+                .putInt("scheme_color_a", Palette.customColorA())
+                .putInt("scheme_color_b", Palette.customColorB())
+                .apply();
+        rebuildUi();
+        pushThemeToPi();
+    }
+
+    @Override
+    public boolean overviewFollowScheme() {
+        return overviewFollowScheme;
     }
 
     /**

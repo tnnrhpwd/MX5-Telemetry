@@ -620,6 +620,34 @@ static int runHeadless(bool reverse, bool reverseSign, bool stale, int demoSpeed
     return 0;
 }
 
+static int runOverviewCustom(uint32_t a, uint32_t b, bool follow, const char* out) {
+    initDemoTelemetry();
+    applyTheme("custom", true, a, b);
+    settings.overviewFollowScheme = follow;
+    currentScreen = SCREEN_OVERVIEW;
+    prevTelemetry.initialized = false;
+    needsFullRedraw = true;
+    needsRedraw = true;
+    drawOverviewBody();
+    saveBMP(out);
+    return 0;
+}
+
+// A preset (non-custom) scheme with the Follow-scheme Overview mode, for previews
+// like --overview-scheme=ocean --follow.
+static int runOverviewScheme(const char* scheme, bool follow, const char* out) {
+    initDemoTelemetry();
+    applyTheme(scheme, true);
+    settings.overviewFollowScheme = follow;
+    currentScreen = SCREEN_OVERVIEW;
+    prevTelemetry.initialized = false;
+    needsFullRedraw = true;
+    needsRedraw = true;
+    drawOverviewBody();
+    saveBMP(out);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     // Logs are the only trace of the phase machine; keep them unbuffered so they
     // appear even when the window is the thing being watched.
@@ -631,6 +659,11 @@ int main(int argc, char** argv) {
     bool stale = false;
     bool startup = false;
     bool themes = false;
+    bool overviewCustom = false;
+    bool overviewFollow = false;
+    const char* ocScheme = nullptr;
+    unsigned int ocA = 0, ocB = 0;
+    const char* ocOut = "overview_custom.bmp";
     int demoSpeed = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--screenshot") == 0) headless = true;
@@ -639,8 +672,16 @@ int main(int argc, char** argv) {
         if (strcmp(argv[i], "--stale") == 0) stale = true;
         if (strcmp(argv[i], "--startup") == 0) startup = true;
         if (strcmp(argv[i], "--themes") == 0) themes = true;
+        if (strcmp(argv[i], "--follow") == 0) overviewFollow = true;
         if (strncmp(argv[i], "--speed=", 8) == 0) demoSpeed = atoi(argv[i] + 8);
+        if (strncmp(argv[i], "--overview-custom=", 18) == 0) {
+            if (sscanf(argv[i] + 18, "%x,%x", &ocA, &ocB) == 2) overviewCustom = true;
+        }
+        if (strncmp(argv[i], "--overview-scheme=", 18) == 0) ocScheme = argv[i] + 18;
+        if (strncmp(argv[i], "--out=", 6) == 0) ocOut = argv[i] + 6;
     }
+    if (overviewCustom) return runOverviewCustom(ocA & 0xFFFFFFu, ocB & 0xFFFFFFu, overviewFollow, ocOut);
+    if (ocScheme) return runOverviewScheme(ocScheme, overviewFollow, ocOut);
     if (themes) return runThemeCapture();
     if (startup) return runStartupCapture();
     if (headless) return runHeadless(reverse, reverseSign, stale, demoSpeed);

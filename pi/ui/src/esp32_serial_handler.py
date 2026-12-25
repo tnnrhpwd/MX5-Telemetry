@@ -903,16 +903,34 @@ class ESP32SerialHandler:
         # LED sequence - syncs to ESP32 display settings
         if hasattr(settings, 'led_sequence'):
             self.send_setting("led_sequence", settings.led_sequence)
+        if hasattr(settings, 'overview_follow_scheme'):
+            self.send_setting("overview_follow_scheme", settings.overview_follow_scheme)
         # Theme mirrored from the phone app. Sent last so a slow serial link never
         # delays the functional settings above. An empty scheme means the phone has
         # never sent one, in which case the display keeps whatever it has stored.
         if getattr(settings, 'theme_scheme', ''):
-            self.send_theme(settings.theme_scheme, settings.theme_dark)
+            self.send_theme(settings.theme_scheme, settings.theme_dark,
+                            getattr(settings, 'theme_color_a', ''),
+                            getattr(settings, 'theme_color_b', ''))
 
-    def send_theme(self, scheme: str, dark: bool):
+    @staticmethod
+    def _hex_rgb(value):
+        """Return a lowercase rrggbb string, or '' when value is not one."""
+        text = str(value or '').strip().lower().lstrip('#')
+        if len(text) != 6:
+            return ''
+        try:
+            int(text, 16)
+        except ValueError:
+            return ''
+        return text
+
+    def send_theme(self, scheme: str, dark: bool, color_a: str = "", color_b: str = ""):
         """Send the active theme to the ESP32 so it can match the phone app.
 
-        Format: THEME:<scheme>,<0|1>   (1 = dark)
+        Format: THEME:<scheme>,<0|1>[,<rrggbb>,<rrggbb>]   (1 = dark)
+        The two colours are appended only for the Custom scheme; the display
+        keeps its previous custom pair if it receives a malformed line.
         The ESP persists this in NVS, so it survives a power cycle and is the
         value used when the phone is not connected.
         """
@@ -920,11 +938,17 @@ class ESP32SerialHandler:
             return
 
         try:
-            msg = f"THEME:{scheme},{1 if dark else 0}\n"
+            msg = f"THEME:{scheme},{1 if dark else 0}"
+            if scheme == 'custom':
+                a = self._hex_rgb(color_a)
+                b = self._hex_rgb(color_b)
+                if a and b:
+                    msg += f",{a},{b}"
+            msg += "\n"
             with self._write_lock:
                 self.serial_conn.write(msg.encode('utf-8'))
                 self.last_tx_time = time.time()
-            print(f"ESP32: Sent THEME:{scheme},{1 if dark else 0}")
+            print(f"ESP32: Sent {msg.strip()}")
         except Exception as e:
             print(f"ESP32 serial write error: {e}")
     

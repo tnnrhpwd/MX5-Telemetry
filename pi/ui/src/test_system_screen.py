@@ -62,6 +62,9 @@ def test_non_led_settings_round_trip_through_the_state_file():
         original.brightness = 42
         original.use_mph = False
         original.theme_scheme = 'ocean'
+        original.theme_color_a = 'ff0000'
+        original.theme_color_b = '00ff00'
+        original.overview_follow_scheme = 1
         original.demo_mode = True  # deliberately not persisted
         main.save_persisted_settings(path, original)
 
@@ -71,6 +74,9 @@ def test_non_led_settings_round_trip_through_the_state_file():
         assert restored.brightness == 42
         assert restored.use_mph is False
         assert restored.theme_scheme == 'ocean'
+        assert restored.theme_color_a == 'ff0000'
+        assert restored.theme_color_b == '00ff00'
+        assert restored.overview_follow_scheme == 1
         assert restored.demo_mode is False
 
 
@@ -97,7 +103,7 @@ def test_out_of_range_persisted_settings_fall_back_to_defaults():
         with open(path, 'w') as f:
             f.write('{"brightness": 255, "volume": -1, "shift_rpm": 6800, '
                     '"tire_low_psi": 99, "coolant_warn_f": 999, '
-                    '"clutch_display_mode": 9}')
+                    '"clutch_display_mode": 9, "overview_follow_scheme": 5}')
         restored = main.Settings()
         applied = main.load_persisted_settings(path, restored)
         assert restored.brightness == 80
@@ -106,9 +112,10 @@ def test_out_of_range_persisted_settings_fall_back_to_defaults():
         assert restored.tire_low_psi == 28.0
         assert restored.coolant_warn_f == 220
         assert restored.clutch_display_mode == 0
+        assert restored.overview_follow_scheme == 0
         assert 'shift_rpm' in applied
         for key in ('brightness', 'volume', 'tire_low_psi', 'coolant_warn_f',
-                    'clutch_display_mode'):
+                    'clutch_display_mode', 'overview_follow_scheme'):
             assert key not in applied, key
 
 

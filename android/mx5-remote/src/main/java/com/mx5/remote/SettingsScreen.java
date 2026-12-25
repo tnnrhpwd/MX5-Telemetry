@@ -17,6 +17,7 @@ public class SettingsScreen extends Screen {
 
     private SliderRow brightness, volume, shiftRpm, redlineRpm, tireLow, tireHigh, coolantWarn;
     private Chips clutchMode;
+    private Chips overviewMode;
     private Ui.Pill useMph, demoMode;
     private TextView ledSummary;
 
@@ -60,6 +61,17 @@ public class SettingsScreen extends Screen {
         LinearLayout left = Ui.column(c);
         left.addView(sectionLabel(c, p, "COLOR SCHEME"));
         left.addView(schemePicker(c, p, host));
+        left.addView(sectionLabel(c, p, "OVERVIEW PAGE"));
+
+        // Default keeps the Overview's semantic colours (RPM ramp, cyan speed, white
+        // gear); Follow scheme repaints every decorative element from the active
+        // scheme while real warnings stay red/orange/green.
+        overviewMode = new Chips(c, p, new String[]{"Default", "Follow scheme"}, new int[]{0, 1},
+                p.primary, v -> {
+                    push("overview_follow_scheme", v);
+                    host.refreshNow();
+                });
+        left.addView(overviewMode, wrap(c));
         left.addView(sectionLabel(c, p, "DISPLAY AND SOUND"));
 
         brightness = new SliderRow(c, p, "Brightness", 10, 100, 5, 80, "%", p.accent,
@@ -179,15 +191,19 @@ public class SettingsScreen extends Screen {
         LinearLayout grid = Ui.column(c);
         String current = host.currentScheme();
         int cols = 3;
+        int total = Palette.SCHEMES.length + 1;   // the twelve presets plus Custom
         LinearLayout row = null;
-        for (int i = 0; i < Palette.SCHEMES.length; i++) {
+        for (int i = 0; i < total; i++) {
             if (i % cols == 0) {
                 row = Ui.row(c);
                 row.setLayoutParams(new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 grid.addView(row);
             }
-            Palette.Scheme s = Palette.SCHEMES[i];
+            // The Custom card shows the owner's current pair, so its strip previews
+            // exactly what tapping it will apply.
+            Palette.Scheme s = (i < Palette.SCHEMES.length)
+                    ? Palette.SCHEMES[i] : Palette.scheme(Palette.CUSTOM_ID);
             boolean on = s.id.equals(current);
 
             LinearLayout cell = Ui.column(c);
@@ -231,13 +247,47 @@ public class SettingsScreen extends Screen {
             row.addView(cell, Ui.cell(c, 3));
         }
         // Pad the last row if the scheme list ever stops dividing evenly.
-        int remainder = Palette.SCHEMES.length % cols;
+        int remainder = total % cols;
         if (remainder != 0 && row != null) {
             for (int i = remainder; i < cols; i++) {
                 row.addView(new View(c), Ui.cell(c, 3));
             }
         }
+        // With Custom active, the two seed colours are editable right under the grid.
+        // Each row reuses the LED screen's HSV picker, so any hue, saturation and
+        // brightness can be chosen rather than a fixed swatch list.
+        if (Palette.CUSTOM_ID.equals(current)) {
+            String hexA = String.format(java.util.Locale.US, "%06x",
+                    host.customSchemeColorA() & 0xFFFFFF);
+            String hexB = String.format(java.util.Locale.US, "%06x",
+                    host.customSchemeColorB() & 0xFFFFFF);
+            View rowA = customColorRow(c, p, "COLOR A", hexA, hex ->
+                    host.setCustomSchemeColors(0xFF000000 | Integer.parseInt(hex, 16),
+                            host.customSchemeColorB()));
+            View rowB = customColorRow(c, p, "COLOR B", hexB, hex ->
+                    host.setCustomSchemeColors(host.customSchemeColorA(),
+                            0xFF000000 | Integer.parseInt(hex, 16)));
+            LinearLayout.LayoutParams lp = wrap(c);
+            lp.topMargin = Ui.dp(c, 6);
+            grid.addView(rowA, lp);
+            grid.addView(rowB, wrap(c));
+        }
         return grid;
+    }
+
+    /** One editable seed colour of the Custom scheme: label + swatch/picker. */
+    private static View customColorRow(Context c, Palette p, String label, String hex,
+                                       LedScreen.ScreenHostCallback onPick) {
+        LinearLayout r = Ui.row(c);
+        r.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView t = Ui.caps(c, Ui.eyebrow(c), p.textDim);
+        t.setText(label);
+        t.setMinWidth(Ui.dp(c, 62));
+        r.addView(t);
+        View swatch = new LedScreen.Swatches(c, p, label, hex, onPick);
+        r.addView(swatch, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return r;
     }
 
     private static TextView sectionLabel(Context c, Palette p, String text) {
@@ -335,6 +385,9 @@ public class SettingsScreen extends Screen {
         tireHigh.setValue((int) Math.round(s.optDouble("tire_high_psi", 36)));
         coolantWarn.setValue(s.optInt("coolant_warn_f", 220));
         clutchMode.select(s.optInt("clutch_display_mode", 0));
+        if (overviewMode != null) {
+            overviewMode.select(s.optInt("overview_follow_scheme", 0));
+        }
         useMph.setOn(s.optBoolean("use_mph", true));
         demoMode.setOn(s.optBoolean("demo_mode", false));
         if (ledSummary != null) {

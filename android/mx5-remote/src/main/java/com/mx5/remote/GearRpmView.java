@@ -104,6 +104,8 @@ public class GearRpmView extends View {
     private int accentWashColor = 0x3300C1C1;
     private int goodColor = 0xFF22C55E;
     private int badColor = 0xFFEF4444;
+    /** Non-zero = Follow scheme: every RPM figure takes this colour, bands ignored. */
+    private int followRpmColor = 0;
 
     public GearRpmView(Context c) {
         super(c);
@@ -138,6 +140,17 @@ public class GearRpmView extends View {
         accentWashColor = accentWash;
         goodColor = good;
         badColor = bad;
+        stale = true;
+        invalidate();
+    }
+
+    /**
+     * Follow-scheme mode: paint every RPM figure on the ladder with {@code color},
+     * whatever its band (the engaged gear still uses the accent). Pass 0 for the
+     * Default sweet-spot / over-rev / lugging advice colours.
+     */
+    public void setFollowRpmColor(int color) {
+        followRpmColor = color;
         stale = true;
         invalidate();
     }
@@ -266,7 +279,8 @@ public class GearRpmView extends View {
             gearPaint.setColor(current ? accentColor : dimColor);
             drawCentred(canvas, GEAR_DIGIT, g, 1, (left + right) * 0.5f, gearY, gearPaint);
 
-            rpmPaint.setColor(current ? accentColor : rpmColorFor(rpm[g]));
+            rpmPaint.setColor(current ? accentColor
+                    : (followRpmColor != 0 ? followRpmColor : rpmColorFor(rpm[g])));
             drawCentred(canvas, label[g], 0, labelLen[g], (left + right) * 0.5f, rpmY, rpmPaint);
         }
     }

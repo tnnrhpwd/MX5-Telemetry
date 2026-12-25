@@ -76,8 +76,19 @@ every request fail with no obvious cause.
 
 ## Themes and schemes
 
-The webapp's twelve schemes are ported, along with light and dark. **Scheme** cycles
-them from the top bar, **Light/Dark** toggles the mode, and both persist.
+The webapp's twelve schemes are ported, along with light and dark, plus a **Custom**
+card in Settings where any two seed colours can be picked (HSV picker, any hue/saturation/
+brightness). **Scheme** cycles them from the top bar, **Light/Dark** toggles the mode, and
+all of it persists and mirrors to the round display (`THEME:` over serial, including the
+two custom `rrggbb` values).
+
+Settings → **Overview page** chooses **Default** or **Follow scheme**. Follow colours
+every Overview reading from the active scheme's two seeds on both the phone Overview and
+the ESP32 Overview — RPM and battery at any level, oil (OK or LOW), and every
+gear-ladder RPM figure are scheme-coloured. Only the genuine warnings (hot coolant, low
+fuel/range, MPG alerts) keep their semantic red/orange/green; **Default** keeps the
+original palette and all semantic colours. The background stays the mode's dark/light
+surface.
 
 The webapp derives its palette from two seed hues with OKLCH and CSS `color-mix`.
 There is no OKLCH in the Android view toolkit, so `Palette.java` approximates the same

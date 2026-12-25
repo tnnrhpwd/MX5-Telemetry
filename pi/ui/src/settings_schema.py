@@ -18,6 +18,8 @@ SETTING_RANGES = {
     'tire_high_psi': (25.0, 55.0),
     'coolant_warn': (180, 260),
     'clutch_display_mode': (0, 3),
+    # 0 = semantic Overview colours (default), 1 = follow the active colour scheme.
+    'overview_follow_scheme': (0, 1),
 }
 
 _FLOAT_SETTINGS = {'tire_low_psi', 'tire_high_psi'}

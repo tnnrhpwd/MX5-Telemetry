@@ -42,6 +42,8 @@ bool imuAvailable = false;
 // ============================================================================
 char themeScheme[16] = "aurora";
 bool themeDark = true;
+uint32_t themeCustomA = 0x00C1C1;
+uint32_t themeCustomB = 0xFF379B;
 
 // Starts as the dark aurora scheme so the palette is never uninitialized, even
 // if nothing has applied a theme yet.
@@ -128,9 +130,27 @@ const ThemeSeed* findSeed(const char* id) {
 
 }  // namespace
 
-void applyTheme(const char* scheme, bool dark) {
-    const ThemeSeed* seed = findSeed(scheme ? scheme : "");
-    if (!seed) seed = &THEME_SEEDS[0];  // aurora is the app's default
+void applyTheme(const char* scheme, bool dark, uint32_t customA, uint32_t customB) {
+    ThemeSeed customSeed;
+    const ThemeSeed* seed = nullptr;
+    if (scheme && strcmp(scheme, "custom") == 0) {
+        // The phone's Custom scheme: two user-picked RGB seeds replace the preset
+        // pair. A caller that does not have the colours (or passes the sentinel)
+        // keeps whichever custom pair was applied last.
+        if (customA <= 0xFFFFFFu) themeCustomA = customA;
+        if (customB <= 0xFFFFFFu) themeCustomB = customB;
+        customSeed.id = "custom";
+        customSeed.aR = (uint8_t)((themeCustomA >> 16) & 0xFF);
+        customSeed.aG = (uint8_t)((themeCustomA >> 8) & 0xFF);
+        customSeed.aB = (uint8_t)(themeCustomA & 0xFF);
+        customSeed.bR = (uint8_t)((themeCustomB >> 16) & 0xFF);
+        customSeed.bG = (uint8_t)((themeCustomB >> 8) & 0xFF);
+        customSeed.bB = (uint8_t)(themeCustomB & 0xFF);
+        seed = &customSeed;
+    } else {
+        seed = findSeed(scheme ? scheme : "");
+        if (!seed) seed = &THEME_SEEDS[0];  // aurora is the app's default
+    }
 
     strncpy(themeScheme, seed->id, sizeof(themeScheme) - 1);
     themeScheme[sizeof(themeScheme) - 1] = '\0';
@@ -352,6 +372,36 @@ static uint16_t rpmRampColor(float rpm) {
     return MX5_BLUE;
 }
 
+// Overview colour-scheme mode.
+//
+// "Follow colour scheme" (settings.overviewFollowScheme) repaints the Overview's
+// colours from the active scheme: the primary seed for the tach halo, RPM value
+// and gear ring, the secondary seed for the speed value, side-card readouts and
+// labels. Oil and battery follow the scheme at every level, and every
+// gear-ladder RPM figure follows it too. Only genuine warnings keep semantic
+// colours: hot coolant, low fuel/range and MPG alerts. Default mode keeps the old
+// cyan/green/ramp palette untouched.
+static inline bool overviewFollowScheme() {
+    return settings.overviewFollowScheme;
+}
+
+static inline uint16_t overviewLabelColor() {
+    return overviewFollowScheme() ? g_theme.purple : MX5_GRAY;
+}
+
+// Blend two packed RGB565 colours (the startup film's mix565, available earlier
+// in the file than its definition).
+static inline uint16_t overviewMix(uint16_t a, uint16_t b, float t) {
+    if (t <= 0.0f) return a;
+    if (t >= 1.0f) return b;
+    int ar = (a >> 11) & 0x1F, ag = (a >> 5) & 0x3F, ab = a & 0x1F;
+    int br = (b >> 11) & 0x1F, bg = (b >> 5) & 0x3F, bb = b & 0x1F;
+    int r = ar + (int)((float)(br - ar) * t + 0.5f);
+    int g = ag + (int)((float)(bg - ag) * t + 0.5f);
+    int bl = ab + (int)((float)(bb - ab) * t + 0.5f);
+    return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
 // Advance widths from the LCD driver: 5x7 -> 6, 10x14 -> 11, 15x21 -> 16.
 // Glyph width is always advance - 1, so a run of N chars is N*advance - 1 px.
 static inline int textW(const char* s, uint8_t size) {
@@ -440,8 +490,16 @@ static void drawDotArcSeg(int cx, int cy, int r, float startDeg, float sweepDeg,
     int py = cy + (int)(sinf(rad) * r);
     uint16_t color = MX5_DARKGRAY;
     if (active) {
-        float rpmAt = (index / (float)segCount) * 8000.0f;
-        color = rpmRampColor(rpmAt);
+        if (overviewFollowScheme()) {
+            // A gradient across the arc from the primary seed to the secondary
+            // seed: two different seeds read as the scheme's own pair, a single
+            // repeated colour reads as that colour.
+            float f = (segCount > 1) ? (float)index / (float)(segCount - 1) : 0.0f;
+            color = overviewMix(MX5_ACCENT, g_theme.purple, f);
+        } else {
+            float rpmAt = (index / (float)segCount) * 8000.0f;
+            color = rpmRampColor(rpmAt);
+        }
     }
     LCD_FillCircle(px, py, dotR, color);
 }
@@ -1546,7 +1604,7 @@ static void drawGearLadder(bool forceFullRepaint) {
             lastPlaceholderKind = kind;
             LCD_FillRoundRect(x, startY, rowW, rowH, 8, COLOR_BG_CARD);
             const char* label = (kind == 1) ? "REVERSE" : (kind == 2 ? "WAITING" : "STOPPED");
-            drawCentered(CENTER_X, startY + 5, label, MX5_GRAY, COLOR_BG_CARD, 2);
+            drawCentered(CENTER_X, startY + 5, label, overviewLabelColor(), COLOR_BG_CARD, 2);
         }
         return;
     }
@@ -1562,8 +1620,11 @@ static void drawGearLadder(bool forceFullRepaint) {
         bool isCurrent = (telemetry.gear == gear) && !uiIsReverse();
         uint16_t bg = isCurrent ? COLOR_BG_ELEVATED : COLOR_BG_CARD;
 
+        // Follow scheme: every predicted RPM is the scheme accent, whatever the band.
+        // Default keeps the sweet-spot green, over-rev red and lugging blue advice.
         uint16_t rpmColor;
-        if (rpm >= GEAR_BAND_LOW && rpm <= GEAR_BAND_HIGH) rpmColor = MX5_GREEN;
+        if (overviewFollowScheme())                       rpmColor = MX5_ACCENT;
+        else if (rpm >= GEAR_BAND_LOW && rpm <= GEAR_BAND_HIGH) rpmColor = MX5_GREEN;
         else if (rpm > GEAR_BAND_HIGH)                    rpmColor = MX5_RED;
         else                                              rpmColor = MX5_BLUE;
 
@@ -1575,7 +1636,9 @@ static void drawGearLadder(bool forceFullRepaint) {
 
             char gearStr[6];
             snprintf(gearStr, sizeof(gearStr), "%d", gear);
-            LCD_DrawString(cx + 8, y + 5, gearStr, isCurrent ? MX5_WHITE : MX5_GRAY, bg, 2);
+            uint16_t gearInk = isCurrent ? (overviewFollowScheme() ? MX5_ACCENT : MX5_WHITE)
+                                         : overviewLabelColor();
+            LCD_DrawString(cx + 8, y + 5, gearStr, gearInk, bg, 2);
 
             lastCellRpm[i] = 0xFFFF;       // the rpm text was just wiped with the cell
         }
@@ -1761,11 +1824,17 @@ void drawOverviewBody() {
         prevTelemetry.arcColor = MX5_DARKGRAY;
     }
 
-    uint16_t rpmColor = MX5_BLUE;
-    if (telemetry.rpm >= 5500) rpmColor = MX5_RED;
-    else if (telemetry.rpm >= 4500) rpmColor = MX5_ORANGE;
-    else if (telemetry.rpm >= 3000) rpmColor = MX5_YELLOW;
-    else if (telemetry.rpm >= 2000) rpmColor = MX5_GREEN;
+    const bool follow = overviewFollowScheme();
+    const uint16_t schemeAccent = MX5_ACCENT;
+    const uint16_t schemeSecondary = g_theme.purple;
+    uint16_t rpmColor = schemeAccent;
+    if (!follow) {
+        rpmColor = MX5_BLUE;
+        if (telemetry.rpm >= 5500) rpmColor = MX5_RED;
+        else if (telemetry.rpm >= 4500) rpmColor = MX5_ORANGE;
+        else if (telemetry.rpm >= 3000) rpmColor = MX5_YELLOW;
+        else if (telemetry.rpm >= 2000) rpmColor = MX5_GREEN;
+    }
 
     // Tach halo: one dot per segment, only the dots that changed are repainted.
     // (The old version rasterized 45 wedges pixel by pixel - ~4,400 single-pixel
@@ -1815,7 +1884,8 @@ void drawOverviewBody() {
     if (needsFullRedraw || rpmChanged || rpmColor != lastRpmAccent) {
         if (!rpmLabelDrawn) {
             LCD_FillRoundRect(rpmChipX, chipY, chipW, chipH, 16, COLOR_BG_CARD);
-            drawCentered(rpmChipCx, chipY + chipH - 15, "RPM", MX5_GRAY, COLOR_BG_CARD, 1);
+            drawCentered(rpmChipCx, chipY + chipH - 15, "RPM", overviewLabelColor(),
+                         COLOR_BG_CARD, 1);
             rpmLabelDrawn = true;
         }
         LCD_FillRect(rpmChipX + 10, chipY + chipH - 9, chipW - 20, 6, COLOR_BG_CARD);
@@ -1826,16 +1896,18 @@ void drawOverviewBody() {
         if (!telemetry.hasReceivedTelemetry) snprintf(rpmStr, sizeof(rpmStr), "--");
         else snprintf(rpmStr, sizeof(rpmStr), "%d", (int)telemetry.rpm);
         LCD_FillRect(rpmChipX + 4, chipY + 6, chipW - 8, 27, COLOR_BG_CARD);
-        drawCentered(rpmChipCx, chipY + 9, rpmStr, MX5_WHITE, COLOR_BG_CARD, 3);
+        drawCentered(rpmChipCx, chipY + 9, rpmStr, follow ? schemeAccent : MX5_WHITE,
+                     COLOR_BG_CARD, 3);
     }
 
     // ---- Speed chip ----
+    const uint16_t speedInk = follow ? schemeSecondary : MX5_CYAN;
     if (needsFullRedraw || speedChanged) {
         if (!mphLabelDrawn) {
             LCD_FillRoundRect(mphChipX, chipY, chipW, chipH, 16, COLOR_BG_CARD);
             drawCentered(mphChipCx, chipY + chipH - 15, settings.useMPH ? "MPH" : "KMH",
-                         MX5_GRAY, COLOR_BG_CARD, 1);
-            LCD_FillRoundRect(mphChipX + 16, chipY + chipH - 8, chipW - 32, 3, 1, MX5_CYAN);
+                         overviewLabelColor(), COLOR_BG_CARD, 1);
+            LCD_FillRoundRect(mphChipX + 16, chipY + chipH - 8, chipW - 32, 3, 1, speedInk);
             mphLabelDrawn = true;
         }
 
@@ -1843,10 +1915,10 @@ void drawOverviewBody() {
         if (!telemetry.hasReceivedTelemetry) snprintf(speedStr, sizeof(speedStr), "--");
         else snprintf(speedStr, sizeof(speedStr), "%d", displaySpeedKmhOrMph());
         LCD_FillRect(mphChipX + 4, chipY + 6, chipW - 8, 27, COLOR_BG_CARD);
-        drawCentered(mphChipCx, chipY + 9, speedStr, MX5_CYAN, COLOR_BG_CARD, 3);
+        drawCentered(mphChipCx, chipY + 9, speedStr, speedInk, COLOR_BG_CARD, 3);
     }
 
-    uint16_t gearGlow = MX5_WHITE;
+    uint16_t gearGlow = follow ? schemeAccent : MX5_WHITE;
 
     static uint16_t prevGearGlow = 0;
     bool gearGlowChanged = (gearGlow != prevGearGlow);
@@ -1914,16 +1986,16 @@ void drawOverviewBody() {
         // flat black boxes sitting on the leather.)
     } else {
 
-    uint16_t coolColor = MX5_CYAN;
+    uint16_t coolColor = follow ? schemeSecondary : MX5_CYAN;
     if (telemetry.coolantTemp == 0) coolColor = MX5_RED;
     else if (telemetry.coolantTemp > 220) coolColor = MX5_RED;
     else if (telemetry.coolantTemp > 200) coolColor = MX5_ORANGE;
 
     if (needsFullRedraw) {
         LCD_FillRoundRect(leftX, cardY, cardW, cardH, 10, COLOR_BG_CARD);
-        LCD_DrawString(leftX + 9, cardY + 8,  "COOL", MX5_GRAY, COLOR_BG_CARD, 1);
-        LCD_DrawString(leftX + 9, cardY + 44, "OIL",  MX5_GRAY, COLOR_BG_CARD, 1);
-        LCD_DrawString(leftX + 9, cardY + 80, "VOLT", MX5_GRAY, COLOR_BG_CARD, 1);
+        LCD_DrawString(leftX + 9, cardY + 8,  "COOL", overviewLabelColor(), COLOR_BG_CARD, 1);
+        LCD_DrawString(leftX + 9, cardY + 44, "OIL",  overviewLabelColor(), COLOR_BG_CARD, 1);
+        LCD_DrawString(leftX + 9, cardY + 80, "VOLT", overviewLabelColor(), COLOR_BG_CARD, 1);
     }
 
     if (needsFullRedraw || coolantChanged) {
@@ -1937,17 +2009,27 @@ void drawOverviewBody() {
     }
 
     if (needsFullRedraw || oilChanged) {
-        uint16_t oilColor = telemetry.oilWarning ? MX5_RED : MX5_GREEN;
+        // Follow scheme paints OIL from the scheme at any state, LOW included; Default
+        // keeps the green OK / red LOW semantic.
+        uint16_t oilColor = follow ? schemeAccent
+                                   : (telemetry.oilWarning ? MX5_RED : MX5_GREEN);
         LCD_FillRect(leftX + 8, cardY + 53, cardW - 16, 16, COLOR_BG_CARD);
         const char* oilStatus = telemetry.oilWarning ? "LOW" : "OK";
         LCD_DrawString(leftX + 9, cardY + 53, oilStatus, oilColor, COLOR_BG_CARD, 2);
     }
 
     if (needsFullRedraw || voltageChanged) {
-        uint16_t voltColor = MX5_GREEN;
-        if (telemetry.batteryVoltage < 0.1f) voltColor = MX5_GRAY;
-        else if (telemetry.batteryVoltage < 12.0f) voltColor = MX5_RED;
-        else if (telemetry.batteryVoltage < 13.0f) voltColor = MX5_YELLOW;
+        // Follow scheme paints battery from the scheme whatever the level; Default
+        // keeps the green / yellow / red voltage semantic.
+        uint16_t voltColor;
+        if (follow) {
+            voltColor = schemeAccent;
+        } else {
+            voltColor = MX5_GREEN;
+            if (telemetry.batteryVoltage < 0.1f) voltColor = MX5_GRAY;
+            else if (telemetry.batteryVoltage < 12.0f) voltColor = MX5_RED;
+            else if (telemetry.batteryVoltage < 13.0f) voltColor = MX5_YELLOW;
+        }
         LCD_FillRect(leftX + 8, cardY + 89, cardW - 16, 16, COLOR_BG_CARD);
         char voltStr[8];
         if (telemetry.batteryVoltage >= 0.1f) {
@@ -1958,19 +2040,19 @@ void drawOverviewBody() {
         LCD_DrawString(leftX + 9, cardY + 89, voltStr, voltColor, COLOR_BG_CARD, 2);
     }
 
-    uint16_t mpgColor = MX5_GREEN;
+    uint16_t mpgColor = follow ? schemeSecondary : MX5_GREEN;
     float displayMPG = telemetry.averageMPG > 0 ? telemetry.averageMPG : 26.0f;
     if (displayMPG < 15) mpgColor = MX5_RED;
     else if (displayMPG < 20) mpgColor = MX5_ORANGE;
-    else if (displayMPG > 30) mpgColor = MX5_CYAN;
+    else if (!follow && displayMPG > 30) mpgColor = MX5_CYAN;
 
-    uint16_t instMpgColor = MX5_CYAN;
+    uint16_t instMpgColor = follow ? schemeSecondary : MX5_CYAN;
     float displayInstMPG = telemetry.instantMPG;
     if (!telemetry.instantMPGValid) instMpgColor = MX5_GRAY;  // unknown (no MAF/speed)
     else if (displayInstMPG < 15) instMpgColor = MX5_RED;
     else if (displayInstMPG < 20) instMpgColor = MX5_ORANGE;
 
-    uint16_t tankColor = MX5_GREEN;
+    uint16_t tankColor = follow ? schemeSecondary : MX5_GREEN;
     if (telemetry.fuelLevel < 15) tankColor = MX5_RED;
     else if (telemetry.fuelLevel < 25) tankColor = MX5_ORANGE;
     else if (telemetry.fuelLevel < 40) tankColor = MX5_YELLOW;
@@ -1986,17 +2068,17 @@ void drawOverviewBody() {
         }
     }
 
-    uint16_t rangeColor = MX5_GREEN;
+    uint16_t rangeColor = follow ? schemeSecondary : MX5_GREEN;
     if (displayRange < 30) rangeColor = MX5_RED;
     else if (displayRange < 60) rangeColor = MX5_ORANGE;
     else if (displayRange < 100) rangeColor = MX5_YELLOW;
 
     if (needsFullRedraw) {
         LCD_FillRoundRect(rightX, cardY, cardW, cardH, 10, COLOR_BG_CARD);
-        LCD_DrawString(rightX + 9, cardY + 4,  "AVG MPG",  MX5_GRAY, COLOR_BG_CARD, 1);
-        LCD_DrawString(rightX + 9, cardY + 32, "INST MPG", MX5_GRAY, COLOR_BG_CARD, 1);
-        LCD_DrawString(rightX + 9, cardY + 60, "FUEL",     MX5_GRAY, COLOR_BG_CARD, 1);
-        LCD_DrawString(rightX + 9, cardY + 88, "RANGE",    MX5_GRAY, COLOR_BG_CARD, 1);
+        LCD_DrawString(rightX + 9, cardY + 4,  "AVG MPG",  overviewLabelColor(), COLOR_BG_CARD, 1);
+        LCD_DrawString(rightX + 9, cardY + 32, "INST MPG", overviewLabelColor(), COLOR_BG_CARD, 1);
+        LCD_DrawString(rightX + 9, cardY + 60, "FUEL",     overviewLabelColor(), COLOR_BG_CARD, 1);
+        LCD_DrawString(rightX + 9, cardY + 88, "RANGE",    overviewLabelColor(), COLOR_BG_CARD, 1);
     }
 
     if (needsFullRedraw || mpgChanged) {
@@ -2554,7 +2636,8 @@ void drawPageIndicator() {
     const int gap = 13;
     const int span = (SCREEN_COUNT - 1) * gap;
     const int x0 = CENTER_X - span / 2;
-    const uint16_t activeColor = navLocked ? MX5_ORANGE : MX5_WHITE;
+    const uint16_t activeColor = navLocked ? MX5_ORANGE
+        : (currentScreen == SCREEN_OVERVIEW && overviewFollowScheme() ? MX5_ACCENT : MX5_WHITE);
 
     for (int i = 0; i < SCREEN_COUNT; i++) {
         int cx = x0 + i * gap;

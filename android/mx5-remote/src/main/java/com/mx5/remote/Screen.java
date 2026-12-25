@@ -40,11 +40,23 @@ public abstract class Screen {
         /** Re-push the active theme, after a screen has started following it again. */
         void reapplyTheme();
 
-        /** The scheme id currently active ("aurora", "ocean", ...). */
+        /** The scheme id currently active ("aurora", "ocean", ..., or "custom"). */
         String currentScheme();
 
         /** Switch schemes from the Settings picker and rebuild the shell. */
         void setScheme(String schemeId);
+
+        /** The Custom scheme's first seed colour, as ARGB. */
+        int customSchemeColorA();
+
+        /** The Custom scheme's second seed colour, as ARGB. */
+        int customSchemeColorB();
+
+        /** Change either Custom seed colour; persists, rebuilds and mirrors the theme. */
+        void setCustomSchemeColors(int a, int b);
+
+        /** True when the Overview page colours follow the active scheme. */
+        boolean overviewFollowScheme();
     }
 
     public abstract String title();
