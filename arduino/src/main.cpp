@@ -1098,9 +1098,12 @@ inline uint16_t predictRPM(unsigned long now_ms, uint16_t last, uint16_t prev,
 // the bottom of the ramp, and every LED in between shifts continuously as the engine
 // revs. It also removes the old single-frame jump when the leading edge crossed a zone.
 inline void renderBar(uint16_t rpm) {
-    // The first ramp stop is the start RPM: the bar is dark below it and the first LED
-    // lights at exactly that engine speed. Keeping it in rampStops[0] means the ramp
-    // payload, EEPROM block and simulator all carry the value without a second field.
+    // The first ramp stop is the start RPM: the first LED lights at exactly that engine
+    // speed and nothing is lit below it. updateLEDs() clamps anything below the start to
+    // the start itself, so a slow engine shows that single LED rather than a dark strip;
+    // this function keeps the honest "nothing below the start" contract for a direct call.
+    // Keeping the value in rampStops[0] means the ramp payload, EEPROM block and
+    // simulator all carry it without a second field.
     const uint16_t rpmStart = rampStops[0].rpm;
     if (rpmStart >= rpmFull) {
         if (rpm < rpmStart) {
@@ -1292,9 +1295,17 @@ inline void updateLEDs() {
     // sample. The shift light is the exception: it flashes with time, not with rpm, so it
     // must repaint regardless.
     const bool shifting = shiftRpm != 0 && currentRPM >= shiftRpm;
-    const uint16_t paintRPM = shifting
+    uint16_t paintRPM = shifting
         ? currentRPM
         : predictRPM(millis(), currentRPM, rpmPrev, rpmLastMs, rpmPrevMs, rpmHaveHistory);
+    // Below the configured start RPM the bar is not dark: it holds its shortest form -
+    // the first LED of the fill, in the bottom stop's colour, the 0% mark. That is
+    // exactly what renderBar() draws *at* the start RPM, so the bar is simply clamped
+    // there: an unlit strip reads as switched off, not as "below the start".
+    const uint16_t rampStart = rampStops[0].rpm;
+    if (rampStart > 0 && paintRPM < rampStart) {
+        paintRPM = rampStart;
+    }
     if (paintRPM == lastRenderedRPM && !stripForceShow && !shifting) {
         return;
     }
@@ -1311,16 +1322,10 @@ inline void updateLEDs() {
         return;
     }
     
-    // Below the configured start RPM the strip is dark. When start is 0 (the default)
-    // keep the original idle marker: RPM = 0 shows one LED per sequence, in the bottom
-    // stop's color - it is the first stop of the ramp, not a fixed blue, so an all-red
-    // ramp shows red at idle instead of two blue pixels.
-    const uint16_t rampStart = rampStops[0].rpm;
-    if (rampStart > 0 && paintRPM < rampStart) {
-        strip.clear();
-        showIfChanged();
-        return;
-    }
+    // Below the configured start RPM the bar has already been clamped to the start, so
+    // this branch is only about a start of 0: the original idle marker, RPM = 0 showing
+    // one LED per sequence in the bottom stop's color - it is the first stop of the
+    // ramp, not a fixed blue, so an all-red ramp shows red at idle instead of blue pixels.
     if (rampStart == 0 && currentRPM == 0) {
         strip.clear();
         const uint8_t idleR = rampStops[0].r;

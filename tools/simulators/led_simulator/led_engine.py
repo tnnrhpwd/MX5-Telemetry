@@ -654,8 +654,9 @@ class LedEngine:
         if self.rpm == 0 and start_rpm == 0:
             return idle_frame(cfg.sequence, cfg.ramp[0][1] if cfg.ramp else (0, 0, 255),
                               count)
-
-        return render_bar(self.rpm, cfg)
+        # Mirror of the clamp in updateLEDs(): below the start RPM the bar holds its
+        # shortest form - the first LED in the bottom stop's colour, the 0% mark.
+        return render_bar(max(self.rpm, start_rpm), cfg)
 
     def shown(self, now_ms: int) -> List[RGB]:
         """The frame as transmitted: the same pixels after the brightness scale."""

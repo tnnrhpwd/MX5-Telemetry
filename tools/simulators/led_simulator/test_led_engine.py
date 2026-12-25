@@ -481,12 +481,13 @@ def test_the_app_fraction_table_reproduces_its_default_ramp_shape():
     assert [rpm for rpm, _ in stops] == [0, 1400, 2800, 4500, 5800, 6800]
 
 
-def test_start_rpm_keeps_the_bar_dark_below_it_and_fills_from_there():
+def test_start_rpm_shows_only_the_first_led_below_it():
     colors = [rgb for _rpm, rgb in engine.DEFAULT_RAMP]
     ramp = engine.ramp_from_fractions(6800, colors, start_rpm=2000)
     assert ramp[0][0] == 2000 and ramp[-1][0] == 6800
     cfg = LedConfig(ramp=ramp, full_rpm=6800)
     black = [(0, 0, 0)] * cfg.led_count
+    # renderBar keeps the honest contract: nothing is drawn below the start.
     assert engine.render_bar(1999, cfg) == black
     assert engine.render_bar(0, cfg) == black
     at_start = engine.render_bar(2000, cfg)
@@ -496,8 +497,12 @@ def test_start_rpm_keeps_the_bar_dark_below_it_and_fills_from_there():
     # The gradient spans Start -> Full across the lit bar: root is the first stop and the
     # leading LED is the last one.
     assert at_full[0] == ramp[0][1] and at_full[9] == ramp[-1][1]
-    elf = LedEngine(cfg=cfg, rpm=0)
-    assert elf.frame(0) == black
+    # The engine clamps to the start instead of going dark: one LED in the bottom stop's
+    # colour, the 0% mark, for both 0 rpm and anything under the start.
+    for rpm in (0, 500, 1999, 2000):
+        assert LedEngine(cfg=cfg, rpm=rpm).frame(0) == at_start
+    lit = [i for i, c in enumerate(at_start) if c != (0, 0, 0)]
+    assert len(lit) == 2 and all(at_start[i] == ramp[0][1] for i in lit)
 
 
 def test_arbitrary_colors_and_per_stop_brightness_round_trip():

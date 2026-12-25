@@ -238,7 +238,7 @@ table is the quick reference. Every line is `\n`-terminated and every command re
 | **Set Sequence** | `SEQ:n` | Select LED pattern (1-4) | `SEQ:2` |
 | **Query Sequence** | `SEQ?` | Get current pattern | `SEQ?` |
 | **Ping** | `PING` | Connection test and identity check | `PING` |
-| **Color ramp** | `RAMP:<rpm>:<rrggbb>,…` | 2–6 stops; the **first stop is Start RPM** (bar dark below it, first LED lights there), the **last stop is Full at RPM**, and the stops between sit at fixed fractions of that span. Colors are arbitrary 24-bit `rrggbb`, so each stop carries its own hue, saturation and brightness. | `RAMP:2000:0000ff,3000:00dcff,6800:ff0000` |
+| **Color ramp** | `RAMP:<rpm>:<rrggbb>,…` | 2–6 stops; the **first stop is Start RPM** (the first LED lights there and below it stays at that single LED in S1's colour), the **last stop is Full at RPM**, and the stops between sit at fixed fractions of that span. Colors are arbitrary 24-bit `rrggbb`, so each stop carries its own hue, saturation and brightness. | `RAMP:2000:0000ff,3000:00dcff,6800:ff0000` |
 | **Configuration** | `CFG:<k>=<v>,…` | `bright` 0-255 (master global scale), `theme` 0/1, `full` rpm, `start` rpm, `pot` 0/1, `en` 0/1, `mode` 0/1, `shift` rpm (0 = off), `hz` 2-15, `scol` rrggbb | `CFG:en=1,mode=0,shift=6300,hz=8,scol=ff0000` |
 | **Query config** | `CFG?` | Prints the live configuration as one `CFG:` line | `CFG?` |
 | **Persist** | `CFG:save` | Writes the config block to EEPROM (explicit, so a slider drag cannot wear it) | `CFG:save` |
@@ -330,13 +330,15 @@ global scale (`led_brightness` → NeoPixel `setBrightness`): changing it scales
 while the per-stop brightness values stay in the ramp. The old fixed eight-dot swatch row
 is gone.
 
-The "Start RPM" slider (0–7900 rpm, default 0) sets the first stop: below it the strip is
-dark, at it the first LED lights, and the last stop is Full at RPM (default 6800). A start
-of 0 keeps the idle marker at 0 rpm: one LED per fill direction (two for center-out),
-drawn in the first stop's (S1's) color; a start above 0 turns the bar off below that RPM.
-Start and Full are kept at least 100 rpm apart in the editor, and the firmware stores the
-start in the first ramp stop so the existing `RAMP:` line and EEPROM block carry it
-without a new field.
+The "Start RPM" slider (0–7900 rpm, default 0) sets the first stop: at it the first LED
+lights, and the last stop is Full at RPM (default 6800). Below the start the bar is not
+dark — it holds that shortest form, the first LED of the fill in S1's color (the 0% mark,
+one LED per fill direction, two for center-out), which is exactly what the bar looks like
+at the start RPM. An unlit strip reads as switched off rather than as "below the start".
+A start of 0 still has its separate idle marker at 0 rpm: the same one LED per fill
+direction in S1's color. Start and Full are kept at least 100 rpm apart in the editor, and
+the firmware stores the start in the first ramp stop so the existing `RAMP:` line and
+EEPROM block carry it without a new field.
 
 ### CAN Configuration
 
