@@ -1232,7 +1232,12 @@ if ($androidProc) {
                 $statusText = if ($workerResult.status) { [string]$workerResult.status } else { 'unknown failure' }
                 Write-Fail "Android deploy did not complete ($statusText)."
             }
-            elseif ($androidProc.ExitCode -ne 0) {
+            elseif ($null -ne $androidProc.ExitCode -and $androidProc.ExitCode -ne 0) {
+                # Only a known, non-zero code is a failure. Windows PowerShell leaves
+                # ExitCode empty on a Start-Process -PassThru object once the child has
+                # already exited (it depends on when the handle was cached), and treating
+                # that unknown as a failure turned a clean parallel deploy into exit 1
+                # while every component had in fact been installed and recorded.
                 Write-Fail "Parallel Android worker exited with code $($androidProc.ExitCode) despite reporting success."
             }
         }
