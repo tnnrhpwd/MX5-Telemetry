@@ -163,20 +163,22 @@ SPP needs no pip package; it uses the stdlib Bluetooth socket.
 
 ### 3. Configure
 
-**Do the token first, because nothing works without it.** The unit ships with its
-`EnvironmentFile` line commented out, so the display app starts with no token at all: the
-web remote quietly falls back to localhost-only, and the Bluetooth link **refuses to start**
-(see Authentication below). Create the file and enable it:
+**Do the token first, because nothing works without it.** The unit loads
+`EnvironmentFile=-/home/pi/MX5-Telemetry/pi/.web-env` (the `-` makes it optional), so if
+the file is missing the display app starts with no token at all: the web remote quietly
+falls back to localhost-only, and the Bluetooth link **refuses to start** (see
+Authentication below). Create the file and restart:
 
 ```bash
 TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
 printf 'MX5_WEB_TOKEN=%s\n' "$TOKEN" > ~/MX5-Telemetry/pi/.web-env
 chmod 600 ~/MX5-Telemetry/pi/.web-env
-sudo sed -i 's|^# *EnvironmentFile=.*|EnvironmentFile=/home/pi/MX5-Telemetry/pi/.web-env|' \
-  /etc/systemd/system/mx5-display.service
-sudo systemctl daemon-reload
+sudo systemctl restart mx5-display
 cat ~/MX5-Telemetry/pi/.web-env      # this is the value to type into the phone
 ```
+
+Do not edit `/etc/systemd/system/mx5-display.service` by hand: every deploy reinstalls the
+unit from the repo, and the token lives only in `pi/.web-env`.
 
 `pi/.web-env` is gitignored, which is the point: the token is per-install, not per-repo.
 
@@ -706,7 +708,7 @@ presence of a car.
 | `AF_BLUETOOTH is unavailable` | This Python has no Bluetooth socket support. |
 | BLE never starts, `bless not installed` | `pip install bless` (plus `python3-dbus`, `python3-gi`). |
 | `pip install bless` stalls, or `packaging dbus-fast` never finishes | Current `bless` wants `bleak>=0.19`, and that bleak wants `dbus-fast`, which pip compiles from source on the Pi. Install `bless==0.2.6` with `bleak==0.18.0` instead: 0.2.x uses `dbus-next` (pure Python) and exposes the same `BlessServer` API. |
-| Link does not start, log says `no token configured` | The unit has no `EnvironmentFile`, so `MX5_WEB_TOKEN` never reached the display app. See setup step 3. |
+| Link does not start, log says `no token configured` | `~/MX5-Telemetry/pi/.web-env` is missing, empty or not readable by the service user, so `MX5_WEB_TOKEN` never reached the display app. See setup step 3. |
 | Every command is accepted with no token entered | `MX5_BT_ALLOW_NO_TOKEN=1` is set. Remove it, or set a token. |
 | Phone pairs, then every command is refused | Token mismatch. The app's token must equal `MX5_WEB_TOKEN`. |
 | Phone connects, then drops after five requests | Five bad tokens closed the link. Check the token, then reconnect. |

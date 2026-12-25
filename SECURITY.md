@@ -28,8 +28,9 @@ To enable phone access:
    ```
    MX5_WEB_TOKEN=choose-a-long-random-value
    ```
-2. Uncomment the `EnvironmentFile=/home/pi/MX5-Telemetry/pi/.web-env` line in
-   `pi/mx5-display.service`, then `sudo systemctl daemon-reload && sudo systemctl restart mx5-display`.
+2. Restart the service: `sudo systemctl restart mx5-display`. The unit already loads
+   `EnvironmentFile=-/home/pi/MX5-Telemetry/pi/.web-env` when the file exists (the `-`
+   makes it optional), so no unit edit is needed and a deploy will not undo it.
 3. Access the remote at `http://<pi-ip>:5000/?token=<MX5_WEB_TOKEN>` (the token
    is stored in localStorage after first visit).
 
