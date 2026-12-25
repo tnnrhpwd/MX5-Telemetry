@@ -210,6 +210,33 @@ uint8_t  shiftR = 255, shiftG = 0, shiftB = 0;
 uint8_t  selfTestMode = SELF_TEST_NONE;
 unsigned long selfTestStart = 0;
 
+// ---------------------------------------------------------------------------
+// Boot animation: power-on until the Pi takes over
+//
+// The Pi takes ~30 s to boot and until it does the Nano has no configuration, so the
+// strip used to sit on its default idle marker the whole time. This runs a startup
+// sequence for the same BOOT_ANIM_MS as the ESP32's own boot animation
+// (UI_BOOT_ANIM_MS in display/src/ui_core/ui_core.cpp), and ends earlier as soon as the
+// Pi sends its first command, so the strip and the round display tell one story and then
+// hand over to the real ramp. Frames are a pure function of the elapsed time; see
+// drawBootAnimation().
+// ---------------------------------------------------------------------------
+#define BOOT_ANIM_MS        22000UL
+#define BOOT_T_IGNITE_END     900UL   // glow blooms from the centre, then dims out
+#define BOOT_T_COMET_END     9900UL   // a comet spins centre <-> edge (the Miata turntable)
+#define BOOT_COMET_PERIOD    2000UL   // one there-and-back
+#define BOOT_COMET_REACH_Q    640UL   // 2.5 LEDs of glow either side of the core
+#define BOOT_T_PULSE_END    10500UL   // one flash across the whole strip
+#define BOOT_T_FILL_END     16900UL   // the ramp fills the bar centre-out (the sweep)
+#define BOOT_T_HOLD_END     17500UL   // holds at full (the lock)
+#define BOOT_T_SETTLE_END   19500UL   // fades out
+#define BOOT_HEART_PERIOD    1000UL   // a slow heartbeat in the bottom ramp colour
+#define BOOT_COOL_R           110     // "system" colour for the ignition / comet / pulse
+#define BOOT_COOL_G           190
+#define BOOT_COOL_B           255
+bool     bootAnimActive = true;
+unsigned long bootAnimStart = 0;
+
 // Use USB Serial for commands from Pi
 #if ENABLE_SERIAL_CMD
 #define cmdSerial Serial
@@ -363,6 +390,7 @@ bool loadLedConfig();
 // ============================================================================
 
 void updateErrorAnimation();
+void drawBootAnimation(unsigned long t);
 void loadSettingsFromEEPROM();
 void saveSettingsToEEPROM();
 void handleSerialCommands();
@@ -587,6 +615,9 @@ void handleSerialCommands() {
         if (c == '\n' || c == '\r') {
             if (cmdIndex > 0) {
                 cmdBuffer[cmdIndex] = '\0';
+
+                // The Pi has found us: the boot animation ends and its config takes over.
+                bootAnimActive = false;
                 
                 // Parse command
                 if (strncmp(cmdBuffer, "SEQ:", 4) == 0) {
@@ -1182,6 +1213,20 @@ inline void updateLEDs() {
         return;
     }
 
+    // Boot animation: what the strip shows from power-on until the Pi has configured it
+    // (or BOOT_ANIM_MS passes, whichever comes first). A full repaint is forced when it
+    // hands over, so the renderer starts from a clean slate.
+    if (bootAnimActive) {
+        const unsigned long t = millis() - bootAnimStart;
+        if (t < BOOT_ANIM_MS) {
+            drawBootAnimation(t);
+            lastRenderedRPM = 0xFFFF;
+            return;
+        }
+        bootAnimActive = false;
+        lastRenderedRPM = 0xFFFF;
+    }
+
     // Switched off from the phone. The strip is cleared once (showIfChanged() then sees no
     // difference) and re-enabling forces a full repaint through lastRenderedRPM.
     if (!stripEnabled) {
@@ -1364,63 +1409,120 @@ inline void updateBrightness() {
 #endif
 
 // ============================================================================
-// STARTUP ANIMATION
+// BOOT ANIMATION
 // ============================================================================
-
-void startupAnimation() {
-    // Ensure full brightness for startup (ignore pot during animation)
-    strip.setBrightness(255);
-    
-    // Quick green flash to show LEDs are working
-    for (uint8_t i = 0; i < LED_COUNT; i++) {
-        strip.setPixelColor(i, strip.Color(0, 255, 0));
-    }
-    strip.show();
-    delay(200);
-    
-    // Rainbow wave from edges to center
-    for (uint8_t cycle = 0; cycle < 2; cycle++) {
-        for (uint16_t phase = 0; phase < 256; phase += 8) {
-            for (uint8_t i = 0; i < LED_COUNT; i++) {
-                int distFromCenter = abs((int)i - (LED_COUNT / 2));
-                uint16_t hue = ((uint32_t)distFromCenter * 65536L / (LED_COUNT / 2) + phase * 256) & 0xFFFF;
-                strip.setPixelColor(i, strip.gamma32(strip.ColorHSV(hue, 255, 255)));
-            }
-            strip.show();
-            delay(15);
-        }
-    }
-    
-    // Fade to blue idle state (shows it's ready)
-    for (int step = 0; step < 20; step++) {
-        for (uint8_t i = 0; i < LED_COUNT; i++) {
-            if (i == 0 || i == LED_COUNT - 1) {
-                // Edge LEDs fade to blue
-                uint8_t blue = (step * 255) / 20;
-                strip.setPixelColor(i, strip.Color(0, 0, blue));
-            } else {
-                // Middle LEDs fade out
-                uint8_t brightness = 255 - (step * 255 / 20);
-                strip.setPixelColor(i, strip.Color(brightness/4, brightness/4, brightness/4));
-            }
-        }
-        strip.show();
-        delay(30);
-    }
-    
-    // End with blue edge LEDs (idle state)
+//
+// One frame at elapsed time t (0 .. BOOT_ANIM_MS - 1), pure in t for a given configuration
+// so the simulator can seek it and parity can compare every pixel:
+//     ignite -> comet -> pulse -> fill (the ramp) -> hold -> settle -> heartbeat.
+// Uses the same barRank()/barSlots() geometry as the real bar, so the sequence fills the
+// strip the way the selected sequence does.
+void drawBootAnimation(unsigned long t) {
     strip.clear();
-    strip.setPixelColor(0, strip.Color(0, 0, 255));
-    strip.setPixelColor(LED_COUNT - 1, strip.Color(0, 0, 255));
-    strip.show();
-    delay(500);
+    const uint8_t slots = barSlots();
+    const uint8_t last_rank = (slots > 1) ? (uint8_t)(slots - 1) : 1;
 
-    // The animation deliberately ran at full brightness. Hand the strip back to the
-    // configured/saved level, otherwise a brightness restored from EEPROM is silently
-    // ignored until the next CFG:bright or pot movement.
-    strip.setBrightness(currentBrightness);
-    stripForceShow = true;
-    lastRenderedRPM = 0xFFFF;
+    if (t < BOOT_T_IGNITE_END) {
+        // A glow blooms from the centre outward, then dims out.
+        const uint32_t full_q = (uint32_t)last_rank * 256UL;
+        const uint32_t radius_q = (t < 700UL) ? (uint32_t)t * full_q / 700UL : full_q;
+        const uint8_t level = (t < 700UL) ? 255
+            : (uint8_t)((BOOT_T_IGNITE_END - t) * 255UL / (BOOT_T_IGNITE_END - 700UL));
+        for (uint8_t i = 0; i < LED_COUNT; i++) {
+            if ((uint32_t)barRank(i) * 256UL <= radius_q) {
+                SET_LED(i, (uint8_t)((uint16_t)BOOT_COOL_R * level / 255),
+                           (uint8_t)((uint16_t)BOOT_COOL_G * level / 255),
+                           (uint8_t)((uint16_t)BOOT_COOL_B * level / 255));
+            }
+        }
+        showIfChanged();
+        return;
+    }
+
+    if (t < BOOT_T_COMET_END) {
+        // A bright core with a short glow either side sweeps centre -> edge -> centre.
+        const uint32_t u = (t - BOOT_T_IGNITE_END) % BOOT_COMET_PERIOD;
+        const uint32_t half = BOOT_COMET_PERIOD / 2;
+        const uint32_t p = (u < half) ? u : BOOT_COMET_PERIOD - u;
+        const uint32_t pos_q = p * ((uint32_t)last_rank * 256UL) / half;
+        for (uint8_t i = 0; i < LED_COUNT; i++) {
+            const uint32_t rank_q = (uint32_t)barRank(i) * 256UL;
+            const uint32_t d_q = (rank_q > pos_q) ? rank_q - pos_q : pos_q - rank_q;
+            if (d_q < BOOT_COMET_REACH_Q) {
+                const uint8_t level = (uint8_t)(255UL - d_q * 255UL / BOOT_COMET_REACH_Q);
+                SET_LED(i, (uint8_t)((uint16_t)BOOT_COOL_R * level / 255),
+                           (uint8_t)((uint16_t)BOOT_COOL_G * level / 255),
+                           (uint8_t)((uint16_t)BOOT_COOL_B * level / 255));
+            }
+        }
+        showIfChanged();
+        return;
+    }
+
+    if (t < BOOT_T_PULSE_END) {
+        // One flash across the whole strip.
+        const uint32_t u = t - BOOT_T_COMET_END;
+        const uint8_t level = (uint8_t)(((u < 300UL) ? u : (600UL - u)) * 255UL / 300UL);
+        for (uint8_t i = 0; i < LED_COUNT; i++) {
+            SET_LED(i, (uint8_t)((uint16_t)BOOT_COOL_R * level / 255),
+                       (uint8_t)((uint16_t)BOOT_COOL_G * level / 255),
+                       (uint8_t)((uint16_t)BOOT_COOL_B * level / 255));
+        }
+        showIfChanged();
+        return;
+    }
+
+    if (t < BOOT_T_SETTLE_END) {
+        // The configured ramp sweeps the bar in centre-out, holds at full, then fades.
+        uint32_t fill_q;
+        uint8_t fade = 255;
+        if (t < BOOT_T_FILL_END) {
+            fill_q = 256UL + (uint32_t)(t - BOOT_T_PULSE_END)
+                     * ((uint32_t)slots * 256UL - 256UL)
+                     / (BOOT_T_FILL_END - BOOT_T_PULSE_END);
+        } else {
+            fill_q = (uint32_t)slots * 256UL;
+            if (t >= BOOT_T_HOLD_END) {
+                fade = (uint8_t)((BOOT_T_SETTLE_END - t) * 255UL
+                                 / (BOOT_T_SETTLE_END - BOOT_T_HOLD_END));
+            }
+        }
+        const uint16_t start_rpm = rampStops[0].rpm;
+        const uint16_t span_rpm = (rpmFull > start_rpm) ? (uint16_t)(rpmFull - start_rpm) : 0;
+        for (uint8_t i = 0; i < LED_COUNT; i++) {
+            const uint8_t rank = barRank(i);
+            const uint32_t rank_q = (uint32_t)rank * 256UL;
+            if (rank_q + 128UL >= fill_q) continue;
+            const uint32_t frac_q = (slots > 1) ? ((uint32_t)rank * 65536UL) / (slots - 1) : 0;
+            const uint16_t sample = (uint16_t)(start_rpm + (((uint32_t)span_rpm * frac_q) >> 16));
+            uint8_t r, g, b;
+            rampColorAtRpm(sample, &r, &g, &b);
+            const uint32_t ahead = fill_q - rank_q;
+            uint16_t level = (ahead >= 256UL) ? 255 : (uint16_t)ahead;
+            level = (uint16_t)(level * fade / 255);
+            SET_LED(i, (uint8_t)((uint16_t)r * level / 255),
+                       (uint8_t)((uint16_t)g * level / 255),
+                       (uint8_t)((uint16_t)b * level / 255));
+        }
+        showIfChanged();
+        return;
+    }
+
+    // Heartbeat: the bottom ramp colour breathes on the centre LED(s).
+    {
+        const uint32_t u = (t - BOOT_T_SETTLE_END) % BOOT_HEART_PERIOD;
+        const uint32_t half = BOOT_HEART_PERIOD / 2;
+        const uint32_t p = (u < half) ? u : BOOT_HEART_PERIOD - u;
+        const uint8_t level = (uint8_t)(p * 255UL / half);
+        for (uint8_t i = 0; i < LED_COUNT; i++) {
+            if (barRank(i) == 0) {
+                SET_LED(i, (uint8_t)((uint16_t)rampStops[0].r * level / 255),
+                           (uint8_t)((uint16_t)rampStops[0].g * level / 255),
+                           (uint8_t)((uint16_t)rampStops[0].b * level / 255));
+            }
+        }
+        showIfChanged();
+    }
 }
 
 // ============================================================================
@@ -1482,8 +1584,10 @@ void setup() {
     strip.clear();
     strip.show();
     
-    // Startup animation
-    startupAnimation();
+    // The boot animation is drawn from loop() (drawBootAnimation) so it does not hold up
+    // the CAN and serial setup; it runs from here until the Pi first speaks or 22 s pass.
+    bootAnimStart = millis();
+    bootAnimActive = true;
     
     // Initialize CAN bus
     canInitialized = initCAN();

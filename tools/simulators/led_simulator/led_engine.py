@@ -56,6 +56,19 @@ SELF_TEST_IDENTIFY = 2
 SELF_TEST_MS = 4000
 IDENTIFY_MS = 3000
 
+# Boot animation (drawBootAnimation): the same 22 s as the ESP32's UI_BOOT_ANIM_MS.
+BOOT_ANIM_MS = 22000
+BOOT_T_IGNITE_END = 900
+BOOT_T_COMET_END = 9900
+BOOT_COMET_PERIOD = 2000
+BOOT_COMET_REACH_Q = 640
+BOOT_T_PULSE_END = 10500
+BOOT_T_FILL_END = 16900
+BOOT_T_HOLD_END = 17500
+BOOT_T_SETTLE_END = 19500
+BOOT_HEART_PERIOD = 1000
+BOOT_COOL: RGB = (110, 190, 255)
+
 # The ramp the firmware boots with (`rampStops[]`). The last stop is also the rpm at
 # which the strip is completely full. One channel is zero in every stop so the bar stays
 # at 100% saturation between stops as well as on them.
@@ -402,6 +415,86 @@ def self_test_frame(elapsed_ms: int, mode: int,
     return frame
 
 
+def boot_anim_frame(t: int, cfg: "LedConfig") -> List[RGB]:
+    """Mirror of `drawBootAnimation()`: the 22 s power-on sequence.
+
+    ignite -> comet -> pulse -> fill (the configured ramp) -> hold -> settle -> heartbeat,
+    a frame per elapsed millisecond `t`, using the same barRank()/barSlots() geometry as
+    the real bar.
+    """
+    count = cfg.led_count
+    frame: List[RGB] = [(0, 0, 0)] * count
+    slots = bar_slots(cfg.sequence, count)
+    last_rank = (slots - 1) if slots > 1 else 1
+
+    def cool(level: int) -> RGB:
+        return ((BOOT_COOL[0] * level) // 255,
+                (BOOT_COOL[1] * level) // 255,
+                (BOOT_COOL[2] * level) // 255)
+
+    if t < BOOT_T_IGNITE_END:
+        full_q = last_rank * 256
+        radius_q = (t * full_q) // 700 if t < 700 else full_q
+        level = 255 if t < 700 else ((BOOT_T_IGNITE_END - t) * 255) // (BOOT_T_IGNITE_END - 700)
+        colour = cool(level)
+        for i in range(count):
+            if bar_rank(i, cfg.sequence, count) * 256 <= radius_q:
+                frame[i] = colour
+        return frame
+
+    if t < BOOT_T_COMET_END:
+        u = (t - BOOT_T_IGNITE_END) % BOOT_COMET_PERIOD
+        half = BOOT_COMET_PERIOD // 2
+        p = u if u < half else BOOT_COMET_PERIOD - u
+        pos_q = (p * last_rank * 256) // half
+        for i in range(count):
+            rank_q = bar_rank(i, cfg.sequence, count) * 256
+            d_q = rank_q - pos_q if rank_q > pos_q else pos_q - rank_q
+            if d_q < BOOT_COMET_REACH_Q:
+                frame[i] = cool(255 - (d_q * 255) // BOOT_COMET_REACH_Q)
+        return frame
+
+    if t < BOOT_T_PULSE_END:
+        u = t - BOOT_T_COMET_END
+        level = ((u if u < 300 else 600 - u) * 255) // 300
+        return [cool(level)] * count
+
+    if t < BOOT_T_SETTLE_END:
+        fade = 255
+        if t < BOOT_T_FILL_END:
+            fill_q = 256 + ((t - BOOT_T_PULSE_END) * (slots * 256 - 256)) // (BOOT_T_FILL_END - BOOT_T_PULSE_END)
+        else:
+            fill_q = slots * 256
+            if t >= BOOT_T_HOLD_END:
+                fade = ((BOOT_T_SETTLE_END - t) * 255) // (BOOT_T_SETTLE_END - BOOT_T_HOLD_END)
+        start_rpm = cfg.ramp[0][0] if cfg.ramp else 0
+        span_rpm = (cfg.full_rpm - start_rpm) if cfg.full_rpm > start_rpm else 0
+        for i in range(count):
+            rank = bar_rank(i, cfg.sequence, count)
+            rank_q = rank * 256
+            if rank_q + 128 >= fill_q:
+                continue
+            frac_q = (rank * 65536) // (slots - 1) if slots > 1 else 0
+            sample = start_rpm + ((span_rpm * frac_q) >> 16)
+            r, g, b = ramp_color_at_rpm(sample, cfg.ramp)
+            ahead = fill_q - rank_q
+            level = 255 if ahead >= 256 else ahead
+            level = (level * fade) // 255
+            frame[i] = ((r * level) // 255, (g * level) // 255, (b * level) // 255)
+        return frame
+
+    u = (t - BOOT_T_SETTLE_END) % BOOT_HEART_PERIOD
+    half = BOOT_HEART_PERIOD // 2
+    p = u if u < half else BOOT_HEART_PERIOD - u
+    level = (p * 255) // half
+    base = cfg.ramp[0][1] if cfg.ramp else (0, 0, 0)
+    colour = ((base[0] * level) // 255, (base[1] * level) // 255, (base[2] * level) // 255)
+    for i in range(count):
+        if bar_rank(i, cfg.sequence, count) == 0:
+            frame[i] = colour
+    return frame
+
+
 def error_frame(now_ms: int, position: int, direction: int,
                 led_count: int = DEFAULT_LED_COUNT) -> Tuple[List[RGB], int, int]:
     """Mirror of the scanner drawing in `updateErrorAnimation()`.
@@ -485,6 +578,8 @@ class LedEngine:
     demo_rpm: Optional[int] = None
     self_test_mode: int = SELF_TEST_NONE
     self_test_started: int = 0
+    boot_anim_active: bool = False
+    boot_anim_started: int = 0
     _scan_position: int = 0
     _scan_direction: int = 1
     _scan_last: int = 0
@@ -524,6 +619,12 @@ class LedEngine:
         if self._self_test_running(now_ms):
             return self_test_frame(now_ms - self.self_test_started,
                                    self.self_test_mode, count)
+
+        if self.boot_anim_active:
+            elapsed = now_ms - self.boot_anim_started
+            if elapsed < BOOT_ANIM_MS:
+                return boot_anim_frame(elapsed, cfg)
+            self.boot_anim_active = False
 
         if not cfg.enabled:
             return [(0, 0, 0)] * count

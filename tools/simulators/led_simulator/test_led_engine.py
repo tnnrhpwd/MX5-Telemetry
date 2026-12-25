@@ -423,6 +423,44 @@ def test_zero_rpm_shows_the_idle_pixels_not_an_empty_bar():
     assert sum(1 for c in elf.frame(0) if c != BLACK) == 2
 
 
+# -- boot animation -----------------------------------------------------------
+
+def test_boot_animation_hands_over_after_its_22_seconds():
+    elf = LedEngine(rpm=0, boot_anim_active=True, boot_anim_started=0)
+    cfg = elf.cfg
+    assert elf.frame(engine.BOOT_ANIM_MS - 1) == engine.boot_anim_frame(
+        engine.BOOT_ANIM_MS - 1, cfg)
+    frame = elf.frame(engine.BOOT_ANIM_MS)
+    assert not elf.boot_anim_active
+    # The normal renderer takes over: the idle marker, two pixels in the bottom stop's colour.
+    assert sum(1 for c in frame if c != BLACK) == 2
+    assert frame[0] == (0, 0, 255) and frame[19] == (0, 0, 255)
+
+
+def test_boot_animation_fill_uses_the_configured_ramp():
+    red = (255, 0, 0)
+    ramp = ((0, (0, 0, 255)), (3400, (0, 255, 0)), (6800, red))
+    cfg = LedConfig(ramp=ramp, full_rpm=6800)
+    frame = engine.boot_anim_frame(engine.BOOT_T_FILL_END, cfg)
+    assert frame[0] == (0, 0, 255)                 # centre: bottom of the ramp
+    assert frame[9] == red and frame[10] == red    # edges: top of the ramp
+
+
+def test_boot_animation_ignites_from_the_first_led_outward():
+    cfg = LedConfig(sequence=engine.SEQ_LEFT_TO_RIGHT)
+    early = engine.boot_anim_frame(150, cfg)
+    assert early[0] != BLACK
+    assert early[19] == BLACK                      # the far end has not been reached yet
+    assert engine.boot_anim_frame(700, cfg)[19] != BLACK
+
+
+def test_boot_animation_pulses_the_whole_strip_flat():
+    cfg = LedConfig()
+    frame = engine.boot_anim_frame(engine.BOOT_T_COMET_END + 300, cfg)   # the peak
+    assert len(set(frame)) == 1 and frame[0] != BLACK
+    assert frame == engine.boot_anim_frame(engine.BOOT_T_COMET_END + 300, cfg)
+
+
 def test_a_normal_frame_is_the_bar():
     elf = LedEngine(rpm=3400)
     assert elf.frame(0) == engine.render_bar(3400, elf.cfg)
