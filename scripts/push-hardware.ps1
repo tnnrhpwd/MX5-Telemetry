@@ -1051,7 +1051,7 @@ function Invoke-RemoteDeploy {
         Set-Status 'Arduino' "UPLOADED (via $target)"
     }
     if ($DeployPi) {
-        $btReady = $DryRun -or (($text -match 'Ready:\s+yes') -and ($text -match 'Result:\s+HEALTHY') -and ($text -match 'OK\s+Adapter name is MX5 Pi Link'))
+        $btReady = $DryRun -or (($text -match 'Ready:\s+yes') -and ($text -match 'Result:\s+HEALTHY') -and ($text -match 'OK\s+Adapter name matches MX5 Pi Link'))
         if (-not $btReady) {
             Write-Fail 'Pi restarted, but the health check did not report Ready: yes; see log above.'
             Set-Status 'Pi' "FAILED (health not ready) ($target)"
