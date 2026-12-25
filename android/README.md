@@ -132,7 +132,7 @@ the UI on a car screen. The car is still the only real test on that point.
   service. `IOT` is the documented fit for reading a connected device's state, and the
   probe notes above record a real AA app (Tuya) using exactly that category.
 - **Driving means templates.** A templated session may only return host-rendered
-  templates (`PaneTemplate` here). Custom `View` hierarchies — which is what the parked
+  templates (`GridTemplate` here). Custom `View` hierarchies — which is what the parked
   dashboard is — are not available in motion. Anything added to the drive surface must
   stay glanceable: a few labeled rows, no lists to scroll, no interaction needed to
   reach a critical number.

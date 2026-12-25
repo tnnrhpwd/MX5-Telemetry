@@ -742,15 +742,17 @@ What ships now:
 | `parked` | `com.mx5.remote` | MX5 Remote | `CAR_LAUNCHER` activity, `appCategory=game`, full dashboard |
 | `drive` | `com.mx5.remote.drive` | MX5 Drive | `CarAppService` with `category.IOT`, templates, no `appCategory` |
 
-- `Mx5CarService` → `Mx5CarSession` → `Mx5CarScreen`: one `PaneTemplate` carrying the
-  Overview page's readings — speed, RPM, gear, coolant, fuel, range — polled once a second
-  from the shared `PiLink` client. Value first, label second, because the host draws the row
-  title large. **Six rows, not eight**: the projected display is 367dp tall, which is room
-  for six rows under the template header, and battery volts plus average MPG would sit below
-  the fold where reaching them needs a scroll ([ISSUE-17](#issue-17--three-pages-are-taller-than-the-head-unit)).
-  Until the first reading arrives the pane is flagged loading (`Pane.Builder.setLoading`), so
-  the driver sees the host's progress indicator rather than six rows of `--`, which looks
-  exactly like a link that will never work.
+- `Mx5CarService` → `Mx5CarSession` → `Mx5CarScreen`: a `GridTemplate` of six tiles —
+  speed, RPM, gear, coolant, fuel, range — each with an icon, the reading drawn large and
+  the label underneath, polled once a second from the shared `PiLink` client. **Six
+  tiles, not eight**: the host guarantees at least six grid items, and the projected
+  display is 367dp tall, so battery volts and average MPG stay on the parked dashboard
+  ([ISSUE-17](#issue-17--three-pages-are-taller-than-the-head-unit)). Tapping the speed
+  tile switches mph/km/h. Until the first reading arrives the grid is flagged loading
+  (`GridTemplate.Builder.setLoading`) and carries no list — a loading template with items
+  throws in `build()`, which is the crash that took the drive app down on its first
+  template request. Afterwards six tiles of `--` mean the link is down, and the header
+  reads `MX5 · offline` rather than leaving a silent grid of dashes.
 - `IOT` is the only documented category that fits: the app reports the state of a
   connected device. The probe notes in [android/README.md](../android/README.md)
   record a real AA app (Tuya) being enumerated with exactly that category.
@@ -1527,7 +1529,7 @@ because it compiled.
 | 06 speed | `parse_speed` → telemetry → HTTP `speed_kmh` → `speedFor()`; `TEL` → `displaySpeedKmhOrMph()` | ✅ Confirmed numerically (km/h in, km/h out, sign preserved) |
 | 07 boot | NVS theme → logo zoom → arc sweep → title | ✅ Builds; pacing is a hardware judgement |
 | 08 fuel | raw frame → 60 s deque average → hysteresis → telemetry → all three UIs and the MPG calculator | ✅ Confirmed; running sum matches a brute-force recompute |
-| 09 driving | flavor split → `Mx5CarAppService` → session → `PaneTemplate` → shared `PiLink` | ✅ Two APKs verified: parked = game + `CAR_LAUNCHER`; drive = `category.IOT` service, no `appCategory` |
+| 09 driving | flavor split → `Mx5CarAppService` → session → `GridTemplate` → shared `PiLink` | ✅ Two APKs verified: parked = game + `CAR_LAUNCHER`; drive = `category.IOT` service, no `appCategory` |
 | 10 instant MPG | MAF reply → guards → `instant_mpg_valid` → `TEL` field 18 / HTTP → `--` | ✅ Confirmed; still depends on a MAF reply. Hardened afterwards (own module, tested, demo MAF) — see [ISSUE-10](#issue-10--instantaneous-mpg-always-shows-the-empty-placeholder) |
 | 11 ladder | speed → six predicted RPMs → band distance → top three | ✅ Confirmed against the screenshot values |
 | 12 LEDs | CAN frame → immediate render → per-LED ramp → changed-only transfer | ✅ Ramp table checked; build clean |
