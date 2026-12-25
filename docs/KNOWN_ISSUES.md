@@ -742,16 +742,20 @@ What ships now:
 | `parked` | `com.mx5.remote` | MX5 Remote | `CAR_LAUNCHER` activity, `appCategory=game`, full dashboard |
 | `drive` | `com.mx5.remote.drive` | MX5 Drive | `CarAppService` with `category.IOT`, templates, no `appCategory` |
 
-- `Mx5CarService` → `Mx5CarSession` → `Mx5CarScreen`: a `GridTemplate` of six tiles —
-  speed, RPM, gear, coolant, fuel, range — each with an icon, the reading drawn large and
-  the label underneath, polled once a second from the shared `PiLink` client. **Six
-  tiles, not eight**: the host guarantees at least six grid items, and the projected
-  display is 367dp tall, so battery volts and average MPG stay on the parked dashboard
+- `Mx5CarService` → `Mx5CarSession` → `Mx5CarScreen`: a `GridTemplate` of tiles —
+  speed, RPM, gear, coolant, fuel, range, then **average MPG and battery volts** — each
+  with an icon, the reading drawn large and the label underneath, polled once a second
+  from the shared `PiLink` client. **The six are the floor, not a cap**: the grid item
+  limit is a host property (`ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_GRID)`,
+  never below six, sometimes more), so the two extras are appended only when the host
+  reports a larger grid and the list is clipped to that limit. A host that cannot answer
+  gets the six that always fit; a host that answers 6 gets exactly six. The projected
+  display is 367dp tall, so nothing may be pushed below the fold
   ([ISSUE-17](#issue-17--three-pages-are-taller-than-the-head-unit)). Tapping the speed
   tile switches mph/km/h. Until the first reading arrives the grid is flagged loading
   (`GridTemplate.Builder.setLoading`) and carries no list — a loading template with items
   throws in `build()`, which is the crash that took the drive app down on its first
-  template request. Afterwards six tiles of `--` mean the link is down, and the header
+  template request. Afterwards tiles of `--` mean the link is down, and the header
   reads `MX5 · offline` rather than leaving a silent grid of dashes.
 - `IOT` is the only documented category that fits: the app reports the state of a
   connected device. The probe notes in [android/README.md](../android/README.md)

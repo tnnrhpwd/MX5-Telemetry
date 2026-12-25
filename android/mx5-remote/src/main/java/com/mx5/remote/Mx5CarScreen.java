@@ -7,8 +7,11 @@ import android.os.Looper;
 import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.OptIn;
 import androidx.car.app.CarContext;
+import androidx.car.app.annotations.ExperimentalCarApi;
 import androidx.car.app.Screen;
+import androidx.car.app.constraints.ConstraintManager;
 import androidx.car.app.model.Action;
 import androidx.car.app.model.CarIcon;
 import androidx.car.app.model.GridItem;
@@ -19,6 +22,10 @@ import androidx.car.app.model.Template;
 import androidx.core.graphics.drawable.IconCompat;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * The in-motion view.
@@ -34,12 +41,13 @@ import androidx.lifecycle.LifecycleEventObserver;
  * and labels second because the host draws the row title large: at a red light the eye
  * should land on "42 mph", not on the word "Speed".
  *
- * Six rows, in the order a driver would want them, and no more. A `Pane` scrolls when it
- * does not fit, and on this head unit it does not: the projected display is 919x480 at
- * 209dpi, which is 367dp tall, and a pane row plus the template header leaves room for
- * about six. Battery volts and average MPG fitted at 800x480 in the mock and would sit
- * below the fold in the car, where reaching them needs a scroll - which is exactly what a
- * driving surface must not ask for. They stay on the parked dashboard.
+ * Tiles, in the order a driver would want them: speed, RPM, gear, coolant, fuel, range,
+ * then average MPG and battery volts. The first six are the ones that always fit. How
+ * many the host will show is not fixed - the grid limit is a host property (never below
+ * six, sometimes more) - so the extras are appended only when
+ * {@link ConstraintManager#getContentLimit} says the host allows them, and the list is
+ * clipped to that limit. Nothing scrolls: a tile pushed off the grid is a reading the
+ * driver was never shown.
  */
 public class Mx5CarScreen extends Screen {
 
@@ -52,6 +60,9 @@ public class Mx5CarScreen extends Screen {
 
     /** Last successful reading, or null before the first one arrives. */
     private volatile Telemetry latest;
+
+    /** The host's grid item limit, once asked for. 0 = not asked yet. */
+    private int gridLimitCache;
 
     /**
      * When {@link #latest} was last confirmed live, on {@link SystemClock#elapsedRealtime()}.
@@ -169,6 +180,7 @@ public class Mx5CarScreen extends Screen {
         }, "car-poll").start();
     }
 
+    @OptIn(markerClass = ExperimentalCarApi.class)  // GridTemplate.Builder.setItemSize
     @NonNull
     @Override
     public Template onGetTemplate() {
@@ -215,19 +227,31 @@ public class Mx5CarScreen extends Screen {
                     })
                     .build();
         }
-        ItemList tiles = new ItemList.Builder()
-                .addItem(speedTile)
-                .addItem(tile(R.drawable.ic_tile_rpm,
-                        value(t == null ? null : String.valueOf(t.rpm)), "RPM"))
-                .addItem(tile(R.drawable.ic_tile_gear,
-                        value(t == null ? null : t.gearText()), "Gear"))
-                .addItem(tile(R.drawable.ic_tile_coolant,
-                        value(t == null ? null : t.coolantTempF + " \u00b0F"), "Coolant"))
-                .addItem(tile(R.drawable.ic_tile_fuel,
-                        value(t == null ? null : Math.round(t.fuelLevelPercent) + "%"), "Fuel"))
-                .addItem(tile(R.drawable.ic_tile_range,
-                        value(t == null ? null : t.rangeMiles + " mi"), "Range"))
-                .build();
+        List<GridItem> all = new ArrayList<>();
+        all.add(speedTile);
+        all.add(tile(R.drawable.ic_tile_rpm,
+                value(t == null ? null : String.valueOf(t.rpm)), "RPM"));
+        all.add(tile(R.drawable.ic_tile_gear,
+                value(t == null ? null : t.gearText()), "Gear"));
+        all.add(tile(R.drawable.ic_tile_coolant,
+                value(t == null ? null : t.coolantTempF + " \u00b0F"), "Coolant"));
+        all.add(tile(R.drawable.ic_tile_fuel,
+                value(t == null ? null : Math.round(t.fuelLevelPercent) + "%"), "Fuel"));
+        all.add(tile(R.drawable.ic_tile_range,
+                value(t == null ? null : t.rangeMiles + " mi"), "Range"));
+        // Extras: only when the host's grid is bigger than the six above. A tile the host
+        // drops is a reading nobody sees, so the list is built to the limit, not beyond it.
+        if (gridLimit() > 6) {
+            all.add(tile(R.drawable.ic_tile_mpg,
+                    value(t == null ? null : mpgText(t)), "Avg MPG"));
+            all.add(tile(R.drawable.ic_tile_volts,
+                    value(t == null ? null : voltsText(t)), "Battery"));
+        }
+        ItemList.Builder list = new ItemList.Builder();
+        for (GridItem item : all.subList(0, Math.min(all.size(), gridLimit()))) {
+            list.addItem(item);
+        }
+        ItemList tiles = list.build();
 
         // The header carries the link state: a dash-filled grid with no explanation reads
         // as a broken app, while "offline" says the Pi link is the one missing.
@@ -240,6 +264,48 @@ public class Mx5CarScreen extends Screen {
 
     private static String value(String v) {
         return v == null ? "--" : v;
+    }
+
+    /** Average MPG, or "--" before the Pi has a number. The Pi flags an estimate. */
+    private static String mpgText(Telemetry t) {
+        if (t.averageMpg <= 0) {
+            return "--";
+        }
+        return String.format(Locale.US, "%.1f %s", t.averageMpg,
+                "estimated".equals(t.averageMpgSource) ? "est" : "mpg");
+    }
+
+    private static String voltsText(Telemetry t) {
+        return t.voltage <= 0 ? "--" : String.format(Locale.US, "%.1f V", t.voltage);
+    }
+
+    /**
+     * How many grid items this host will show.
+     *
+     * A host property, not a constant: Android Auto promises at least six and may allow
+     * more. Asked once - the head unit's answer does not change during a session - and
+     * the default of six is what the layout was designed for, so a host that cannot say
+     * simply gets the six.
+     */
+    private int gridLimit() {
+        if (gridLimitCache > 0) {
+            return gridLimitCache;
+        }
+        int limit = 6;
+        try {
+            ConstraintManager constraints =
+                    getCarContext().getCarService(ConstraintManager.class);
+            if (constraints != null) {
+                int reported = constraints.getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_GRID);
+                if (reported > 0) {
+                    limit = reported;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // A host without the constraint service: keep the six that always fit.
+        }
+        gridLimitCache = limit;
+        return limit;
     }
 
     private Header header(String title) {
