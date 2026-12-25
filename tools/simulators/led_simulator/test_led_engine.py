@@ -470,6 +470,19 @@ def test_boot_animation_ends_early_when_the_engine_speaks():
     assert not elf.boot_live_data(5000 + engine.BOOT_LIVE_WINDOW_MS)
 
 
+def test_a_stopped_engine_does_not_end_the_boot_animation():
+    """0x201 arrives at ACC with rpm 0 - that is a bus, not a reading to show."""
+    elf = LedEngine(rpm=0, boot_anim_active=True, boot_anim_started=0)
+    for now in (500, 1500, 5000, 20000, 41999):
+        elf.last_engine_frame_ms = now            # the bus is talking, the engine is not
+        assert elf.frame(now) == engine.boot_anim_frame(now, elf.cfg)
+        assert elf.boot_anim_active
+    # ...and it still hands over when BOOT_ANIM_MS runs out.
+    elf.last_engine_frame_ms = engine.BOOT_ANIM_MS
+    elf.frame(engine.BOOT_ANIM_MS)
+    assert not elf.boot_anim_active and elf.boot_transition_active
+
+
 def test_the_boot_coda_is_the_standby_lap():
     cfg = LedConfig()
     start = engine.boot_anim_frame(engine.BOOT_T_HEART_END, cfg)

@@ -41,10 +41,12 @@ together):
 | 29 – 32 s | Heartbeat in the bottom ramp colour on the root LED(s) — the wordmark / READY |
 | 32 – 42 s | Standby lap: the ramp on a dim outline with a comet lapping the bar every 3.4 s — the comet on the display's wait screen |
 
-It ends **early as soon as there is a real reading** (0x201 on the bus, which arrives
-even at ACC with rpm 0, or a bench `DEMO:`), and at 42 s regardless. It does *not* end on
-the Pi's first serial command: the Pi's config lands while the car is still waking, and
-cutting to a 0-rpm bar then left the strip on its idle marker for the rest of the boot.
+It ends **early as soon as there is a real reading** — a fresh `0x201` *and* a non-zero
+rpm, i.e. the engine is actually turning — or a bench `DEMO:`, and at 42 s regardless. It
+does *not* end on the Pi's first serial command (the Pi's config lands while the car is
+still waking), and it does *not* end on 0x201 alone: that frame arrives at ignition-on
+with rpm 0, whose bar is the two-LED idle marker, so cutting on it ended the animation
+within a second of power-on and left the strip on its blue edges for the whole boot.
 
 **Hand-off** (`drawBootTransition()`, 900 ms): the bar grows out of the 0% mark to the
 live reading behind a white-hot leading edge that cools as it goes. Its last frame is

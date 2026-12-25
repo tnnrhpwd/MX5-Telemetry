@@ -1289,13 +1289,16 @@ inline bool drawSelfTest(unsigned long now) {
 
 // Is there a real reading to display yet?
 //
-// 0x201 arriving is the test, not "the Pi has spoken": the Pi's configuration lands while
-// the car is still waking up, and 0x201 arrives at ignition-on with rpm 0, so an engine
-// that is off but on the bus still counts as live. A bench DEMO is live by definition -
-// it is the only way to see the bar without a bus.
+// A running engine, not just a bus: 0x201 arrives the moment the ignition is on, with rpm
+// 0 at ACC, and the bar's frame for rpm 0 is the two-LED idle marker - which read as "the
+// animation was skipped and the strip is stuck on its blue edges for the whole boot".
+// The strip has nothing to show until the engine is turning, so that is the test: a fresh
+// 0x201 *and* a non-zero rpm. A bench DEMO is live by definition - it is the only way to
+// see the bar without a bus.
 inline bool bootHasLiveData() {
     if (demoForced) return true;
     return canInitialized && lastEngineFrame != 0
+           && currentRPM > 0
            && (millis() - lastEngineFrame) < BOOT_LIVE_WINDOW_MS;
 }
 
@@ -1305,6 +1308,20 @@ inline void updateLEDs() {
     // for them, including when the strip is switched off.
     if (selfTestMode != SELF_TEST_NONE && drawSelfTest(millis())) {
         return;
+    }
+
+    // Bench override: the strip renders this RPM instead of the engine's. It only
+    // changes what is drawn - CAN decoding above is untouched - and it self-clears so a
+    // forgotten command cannot leave a fake tachometer on the strip. Applied before the
+    // boot family so a DEMO ends the animation on the frame of the rpm it is showing,
+    // not on the 0 rpm the engine is actually at.
+    if (demoForced) {
+        if (millis() > demoExpiresAt) {
+            demoForced = false;
+            lastRenderedRPM = 0xFFFF;   // hand the strip back to whatever is really there
+        } else {
+            currentRPM = demoRPM;
+        }
     }
 
     // Boot animation: what the strip shows from power-on until the engine is reporting
@@ -1346,24 +1363,13 @@ inline void updateLEDs() {
 
     // Checked before the error animation: a controller that never initialized is a
     // different fault from a bus that went quiet, and they get different patterns. Both
-    // yield to the bench override below, which exists precisely for the case where there
+    // yield to the bench override above, which exists precisely for the case where there
     // is no bus to listen to.
     if (!canInitialized && !demoForced) {
         drawCanOffline();
         return;
     }
 
-    // Bench override: the strip renders this RPM instead of the engine's. It only
-    // changes what is drawn - CAN decoding above is untouched - and it self-clears so a
-    // forgotten command cannot leave a fake tachometer on the strip.
-    if (demoForced) {
-        if (millis() > demoExpiresAt) {
-            demoForced = false;
-            lastRenderedRPM = 0xFFFF;   // hand the strip back to whatever is really there
-        } else {
-            currentRPM = demoRPM;
-        }
-    }
 
     if (displayErrorMode && !demoForced) {
         updateErrorAnimation();

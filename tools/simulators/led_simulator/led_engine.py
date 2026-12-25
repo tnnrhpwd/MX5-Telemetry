@@ -696,14 +696,17 @@ class LedEngine:
     def boot_live_data(self, now_ms: int) -> bool:
         """Mirror of `bootHasLiveData()`: a real reading is on hand.
 
-        0x201 arriving is the test - it is what the strip exists to mirror - plus the
-        window's slack, and a DEMO outranks it because that is how the bar is shown
-        without a bus. A stamp of 0 is "no frame yet" (the stamp is a millis value that
-        starts at zero), exactly as `lastEngineFrame` is in the firmware.
+        A running engine is the test - a fresh 0x201 *and* a non-zero rpm. 0x201 alone is
+        not enough: it arrives at ignition-on with rpm 0, whose frame is the two-LED idle
+        marker, so the animation ended within a second of power-on and the strip sat on
+        its blue edges for the whole boot. A DEMO outranks it because that is how the bar
+        is shown without a bus. A stamp of 0 is "no frame yet" (the stamp is a millis
+        value that starts at zero), exactly as `lastEngineFrame` is in the firmware.
         """
         if self.demo_rpm is not None:
             return True
         return (self.can_initialized and bool(self.last_engine_frame_ms)
+                and self.rpm > 0
                 and (now_ms - self.last_engine_frame_ms) < BOOT_LIVE_WINDOW_MS)
 
     # -- the frame -----------------------------------------------------------
@@ -715,6 +718,14 @@ class LedEngine:
         if self._self_test_running(now_ms):
             return self_test_frame(now_ms - self.self_test_started,
                                    self.self_test_mode, count)
+
+        # DEMO is an operator request, so it is evaluated before everything else: on a
+        # bench with no CAN controller, or with the engine off and no 0x201, those patterns
+        # would otherwise hide the very thing the command exists to show. It overwrites
+        # `rpm`, exactly as the firmware overwrites `currentRPM`, so the boot family and
+        # the shift light below still react to the demo value.
+        if self.demo_rpm is not None:
+            self.rpm = self.demo_rpm
 
         if self.boot_anim_active:
             elapsed = now_ms - self.boot_anim_started
@@ -731,14 +742,6 @@ class LedEngine:
 
         if not cfg.enabled:
             return [(0, 0, 0)] * count
-
-        # DEMO is an operator request, so it is evaluated before the fault patterns: on a
-        # bench with no CAN controller, or with the engine off and no 0x201, those patterns
-        # would otherwise hide the very thing the command exists to show. It overwrites
-        # `rpm`, exactly as the firmware overwrites `currentRPM`, so the shift light below
-        # still reacts to the demo value.
-        if self.demo_rpm is not None:
-            self.rpm = self.demo_rpm
 
         if not self.can_initialized and self.demo_rpm is None:
             return can_offline_frame(now_ms, count)

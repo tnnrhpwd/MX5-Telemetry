@@ -568,17 +568,21 @@ def build_cases(count: int, rng: random.Random) -> List[dict]:
     for ramp in (ramps[1], ramps[3]):
         cases.append(_case(rpm=2600, boot_anim=True, boot_anim_start=0, ramp=ramp,
                            full_rpm=ramp[-1][0], nows=[42000, 42250, 42500, 42899, 42900]))
-    # 0x201 arriving ends the animation early (BOOT_LIVE_WINDOW_MS slack), then the
-    # transition runs and the strip is on the live bar until the frame stops arriving.
+    # 0x201 arriving on a running engine ends the animation early (BOOT_LIVE_WINDOW_MS
+    # slack), then the transition runs and the strip is on the live bar.
     cases.append(_case(rpm=1500, boot_anim=True, boot_anim_start=0, engine_live_from=11000,
                        nows=[0, 5000, 10999, 11000, 11300, 11700, 11899, 11900, 12000,
                              12500]))
+    cases.append(_case(rpm=900, boot_anim=True, boot_anim_start=0, engine_live_from=30000,
+                       nows=[29000, 30000, 30200, 30600, 30899, 30900, 31000, 31500]))
+    # A bus with a stopped engine is not a reading: 0x201 at ACC carries rpm 0, whose
+    # frame is the two-LED idle marker - so the animation must NOT be cut by it.
     cases.append(_case(rpm=0, boot_anim=True, boot_anim_start=0, engine_live_from=0,
-                       nows=[0, 300, 700, 899, 900, 1200]))
-    # A single engine frame does not hold the animation open for ever: it ends when the
-    # window (BOOT_LIVE_WINDOW_MS) has passed since the last one.
-    cases.append(_case(rpm=800, boot_anim=True, boot_anim_start=0, engine_live_from=5000,
-                       nows=[4900, 5000, 5500, 5999, 6000, 6001, 6500, 7000]))
+                       nows=[0, 300, 700, 899, 900, 1200, 5000, 20000, 41999, 42000,
+                             42500, 43000]))
+    # DEMO is live by definition (no bus needed): it cuts the animation at once.
+    cases.append(_case(rpm=0, demo=2400, boot_anim=True, boot_anim_start=0,
+                       nows=[0, 300, 600, 899, 900, 1200]))
 
     # The remaining single-state cases.
     for now in (0, 100, 500, 999, 1000, 1500, 3000):
