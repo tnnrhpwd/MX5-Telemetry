@@ -729,6 +729,13 @@ html, body {
 
 .swatch-label { flex: 0 0 auto; }
 
+.swatch-sv {
+  margin-left: auto;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
 .color-input {
   width: 44px;
   height: 24px;

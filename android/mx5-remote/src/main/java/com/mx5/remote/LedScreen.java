@@ -517,7 +517,8 @@ public class LedScreen extends Screen {
     }
 
     /**
-     * A color control: shows the current RGB value and opens an HSV picker on tap.
+     * A color control: shows the current RGB value, its saturation and brightness, and
+     * opens an HSV picker on tap.
      *
      * It replaces the old fixed eight-dot swatch row. Any hue, saturation and per-stop
      * brightness can now be chosen; the strip's top Brightness slider remains the master
@@ -528,6 +529,7 @@ public class LedScreen extends Screen {
         private final Palette palette;
         private final View chip;
         private final TextView hexLabel;
+        private final TextView svLabel;
         private final String title;
         private final ScreenHostCallback onPick;
         private String selected;
@@ -555,6 +557,12 @@ public class LedScreen extends Screen {
             hexLabel.setTypeface(Typeface.MONOSPACE);
             addView(hexLabel);
 
+            svLabel = Ui.tnum(Ui.label(c, 10f, p.textDim));
+            LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            svLp.leftMargin = Ui.dp(c, 12);
+            addView(svLabel, svLp);
+
             setOnClickListener(v -> showColorPicker(getContext(), palette, this.title,
                     this.selected, hex -> {
                         select(hex);
@@ -572,6 +580,10 @@ public class LedScreen extends Screen {
             chip.setBackground(bg);
             hexLabel.setText("#" + selected.toUpperCase(Locale.US));
             hexLabel.setTextColor(palette.text);
+            float[] hsv = new float[3];
+            Color.colorToHSV(color, hsv);
+            svLabel.setText(String.format(Locale.US, "Sat %d%% \u00b7 Bright %d%%",
+                    Math.round(hsv[1] * 100f), Math.round(hsv[2] * 100f)));
         }
     }
 
@@ -580,8 +592,10 @@ public class LedScreen extends Screen {
         void set(int value);
     }
 
-    private static void addColorSlider(Context c, Palette p, LinearLayout box, String name,
-                                       int max, int initial, String suffix, IntSetter setter) {
+    /** One labelled color slider: the value above its bar. */
+    private static LinearLayout colorSlider(Context c, Palette p, String name,
+                                            int max, int initial, String suffix,
+                                            IntSetter setter) {
         final TextView label = Ui.label(c, 11f, p.text);
         final SeekBar bar = new SeekBar(c);
         bar.setMax(max);
@@ -604,8 +618,10 @@ public class LedScreen extends Screen {
             public void onStopTrackingTouch(SeekBar seekBar) {
             }
         });
-        box.addView(label);
-        box.addView(bar);
+        LinearLayout block = Ui.column(c);
+        block.addView(label);
+        block.addView(bar);
+        return block;
     }
 
     /** Hue 0-360, Saturation 0-100, Brightness 0-100 -> any RGB color for one ramp stop. */
@@ -626,30 +642,39 @@ public class LedScreen extends Screen {
         final View preview = new View(c);
         box.addView(preview, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(c, 44)));
-        final TextView hexLabel = Ui.label(c, 12f, p.text);
-        hexLabel.setTypeface(Typeface.MONOSPACE);
-        hexLabel.setPadding(0, Ui.dp(c, 8), 0, Ui.dp(c, 4));
-        box.addView(hexLabel);
+        final TextView hexLabel = Ui.label(c, 14f, p.text);
+        hexLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
 
         final Runnable refresh = () -> {
+            // HSVToColor takes hue in degrees (0..360), saturation and value as 0..1.
             int color = Color.HSVToColor(new float[]{
-                    (vals[0] % 360) / 360f, vals[1] / 100f, vals[2] / 100f});
+                    vals[0] % 360, vals[1] / 100f, vals[2] / 100f});
             chosen[0] = String.format(Locale.US, "%06x", color & 0xFFFFFF);
             preview.setBackground(Ui.rounded(c, 0xFF000000 | color, 8f));
             hexLabel.setText("#" + chosen[0].toUpperCase(Locale.US));
         };
-        addColorSlider(c, p, box, "Hue", 360, vals[0], "\u00b0", v -> {
-            vals[0] = v;
-            refresh.run();
-        });
-        addColorSlider(c, p, box, "Saturation", 100, vals[1], "%", v -> {
+
+        LinearLayout satBright = Ui.column(c);
+        satBright.setPadding(Ui.dp(c, 14), 0, 0, 0);
+        satBright.addView(colorSlider(c, p, "Saturation", 100, vals[1], "%", v -> {
             vals[1] = v;
             refresh.run();
-        });
-        addColorSlider(c, p, box, "Brightness", 100, vals[2], "%", v -> {
+        }));
+        satBright.addView(colorSlider(c, p, "Brightness", 100, vals[2], "%", v -> {
             vals[2] = v;
             refresh.run();
-        });
+        }));
+        LinearLayout hexRow = Ui.row(c);
+        hexRow.setPadding(0, Ui.dp(c, 8), 0, 0);
+        hexRow.addView(hexLabel);
+        hexRow.addView(satBright, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(hexRow);
+
+        box.addView(colorSlider(c, p, "Hue", 360, vals[0], "\u00b0", v -> {
+            vals[0] = v;
+            refresh.run();
+        }));
         refresh.run();
 
         new AlertDialog.Builder(c)

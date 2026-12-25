@@ -254,6 +254,15 @@
     return b;
   }
 
+  /** Saturation and brightness, as the percentages the phone's color rows show. */
+  function hsvOf(hex) {
+    var n = parseInt(hex, 16) || 0;
+    var r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+    var max = Math.max(r, g, b), min = Math.min(r, g, b);
+    var s = max === 0 ? 0 : (max - min) / max;
+    return { s: Math.round(s * 100), v: Math.round(max * 100) };
+  }
+
   /**
    * One arbitrary-color row. The browser's color input gives a full HSV picker
    * (hue, saturation and value/brightness) for any stop, matching the phone's
@@ -268,6 +277,14 @@
     input.className = 'color-input';
     input.value = '#' + hex;
     input.setAttribute('aria-label', label + ' color');
+    var sv = el('span', 'swatch-sv');
+    function sync() {
+      var hsv = hsvOf(input.value.slice(1));
+      sv.textContent = 'Sat ' + hsv.s + '% \u00b7 Bright ' + hsv.v + '%';
+    }
+    sync();
+    input.addEventListener('input', sync);
+    r.appendChild(sv);
     r.appendChild(input);
     return r;
   }
