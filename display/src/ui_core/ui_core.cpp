@@ -258,6 +258,8 @@ bool piLiveData = false;
 // call: the Overview function is re-entered once per frame of the transition.
 static bool overviewOnBootScreen = true;
 static unsigned long overviewHandoffStart = 0;   // 0 = not in the hand-off
+static bool overviewHandoffOpened = false;       // the dashboard has been painted
+static uint8_t overviewHandoffBacklight = 100;   // level to rise back to
 
 // Last complete line from the Pi; 0 means nothing has arrived yet. The parser
 // stamps it, the stale watchdog in main.cpp times out on it, and the link-lost
@@ -1595,9 +1597,16 @@ static void drawGearLadder(bool forceFullRepaint) {
     }
 }
 
-// One frame of the boot hand-off: blinds closing over the boot screen, then opening
-// onto the dashboard. Pure in `el` (ms into the hand-off) apart from the boot frame it
-// closes over, which is already on the panel and is frozen when the hand-off starts.
+// One frame of the boot hand-off: blinds closing over the boot screen, then the
+// dashboard coming up out of the dark behind them. Pure in `el` (ms into the hand-off)
+// apart from the boot frame it closes over, which is already on the panel and is frozen
+// when the hand-off starts.
+//
+// The open half paints the dashboard once and does the reveal with the backlight: a full
+// Overview repaint costs ~90 ms on this panel (measured: `PERF: draw=`), so it cannot sit
+// underneath a 30 fps per-frame reveal - a blind retracting over it managed about five
+// frames. `LCD_FillRect` blinds are cheap in the close half (they paint over the frozen
+// boot frame), and one repaint plus a backlight rise is smooth in the open half.
 static void overviewHandoffFrame(unsigned long el) {
     const int half = SCREEN_HEIGHT / 2;
     if (el < BOOT_HANDOFF_CLOSE) {
@@ -1611,19 +1620,22 @@ static void overviewHandoffFrame(unsigned long el) {
         LCD_FillRect(0, (uint16_t)(SCREEN_HEIGHT - rows - 1), SCREEN_WIDTH, 2, MX5_ACCENT);
         return;
     }
-    // Opening: the dashboard is painted and the same blinds retract to the rim.
-    float e = smooth01((float)(el - BOOT_HANDOFF_CLOSE)
-                       / (float)(BOOT_HANDOFF_MS - BOOT_HANDOFF_CLOSE));
-    int rows = (int)((1.0f - e) * (float)(half - 1));
-    needsFullRedraw = true;
-    prevTelemetry.initialized = false;
-    drawOverviewBody();
-    if (rows > 0) {
-        LCD_FillRect(0, 0, SCREEN_WIDTH, (uint16_t)rows, COLOR_BG);
-        LCD_FillRect(0, (uint16_t)(SCREEN_HEIGHT - rows), SCREEN_WIDTH, (uint16_t)rows, COLOR_BG);
-        LCD_FillRect(0, (uint16_t)(rows - 1), SCREEN_WIDTH, 2, MX5_ACCENT);
-        LCD_FillRect(0, (uint16_t)(SCREEN_HEIGHT - rows - 1), SCREEN_WIDTH, 2, MX5_ACCENT);
+    if (!overviewHandoffOpened) {
+        overviewHandoffOpened = true;
+        overviewHandoffBacklight = LCD_GetBacklight();
+        needsFullRedraw = true;
+        prevTelemetry.initialized = false;
+        drawOverviewBody();
     }
+    // The light comes up from the line the blinds closed to: out of the dark, eased.
+    float e = (float)(el - BOOT_HANDOFF_CLOSE)
+              / (float)(BOOT_HANDOFF_MS - BOOT_HANDOFF_CLOSE);
+    if (e > 1.0f) e = 1.0f;
+    float k = 1.0f - powf(1.0f - e, 3.0f);
+    int level = (int)((float)overviewHandoffBacklight * (0.06f + 0.94f * k) + 0.5f);
+    if (level < 1) level = 1;
+    if (level > 255) level = 255;
+    LCD_SetBacklight((uint8_t)level);
 }
 
 bool ui_bootHandoffActive() {
@@ -1650,6 +1662,8 @@ void drawOverviewScreen() {
         bootStartSeen = bootStartTime;
         overviewOnBootScreen = true;
         overviewHandoffStart = 0;
+        overviewHandoffOpened = false;
+        LCD_SetBacklight((uint8_t)settings.brightness);
     }
     if (overviewOnBootScreen) {
         if (!piLiveData && bootElapsed < UI_BOOT_ANIM_MS) {
@@ -1666,6 +1680,7 @@ void drawOverviewScreen() {
         else ui_bootWaitFrame(bootElapsed);
         overviewOnBootScreen = false;
         overviewHandoffStart = millis();
+        overviewHandoffOpened = false;
         needsFullRedraw = true;
         prevTelemetry.initialized = false;
         overviewHandoffFrame(0);
@@ -1678,6 +1693,8 @@ void drawOverviewScreen() {
             return;
         }
         overviewHandoffStart = 0;
+        overviewHandoffOpened = false;
+        LCD_SetBacklight((uint8_t)settings.brightness);
         needsFullRedraw = true;
         prevTelemetry.initialized = false;
     }
