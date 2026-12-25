@@ -310,6 +310,25 @@ static uint16_t lastRenderedRPM = 0xFFFF;
 // and quietly capped the strip at 1400 rpm.
 char cmdBuffer[128];
 uint8_t cmdIndex = 0;
+unsigned long lastCmdByteMs = 0;
+
+// True while a command line is arriving, so the strip can hold its repaint.
+//
+// strip.show() clocks 20 LEDs out with interrupts disabled for ~0.6 ms, and the AVR's
+// USART buffers only two bytes. A CFG:/RAMP: line is 60+ bytes, i.e. ~6 ms of wire
+// time at 115200 - longer than the gap between repaints at 250 Hz - so a repaint
+// during a line costs whole characters, and the corrupted line is ignored (or answered
+// ERR:RAMP). That is how the Pi's config burst left the strip on its default blue ramp.
+// Holding the paint while bytes are in flight costs at most one frame.
+//
+// A partial line is only "in flight" while bytes keep arriving: a line that lost its
+// newline must not freeze the strip.
+inline bool serialLineInFlight() {
+    if (cmdSerial.available() > 0) return true;
+    return cmdIndex > 0 && (millis() - lastCmdByteMs) < 30;
+}
+#else
+inline bool serialLineInFlight() { return false; }
 #endif
 
 // Bench override: `DEMO:<rpm>` forces the RPM the strip renders, `DEMO:OFF` clears it.
@@ -610,6 +629,7 @@ void setLEDSequence(uint8_t seq) {
 #if ENABLE_SERIAL_CMD
 void handleSerialCommands() {
     while (cmdSerial.available()) {
+        lastCmdByteMs = millis();
         char c = cmdSerial.read();
         
         if (c == '\n' || c == '\r') {
@@ -1641,7 +1661,8 @@ void loop() {
         // Paint even when the controller never initialized: updateLEDs() then shows the
         // CAN-offline pattern. Skipping the paint here is what left the strip sitting on
         // the startup blues forever with no indication of a fault.
-        updateLEDs();
+        // Held back while a serial line is arriving - see serialLineInFlight().
+        if (!serialLineInFlight()) updateLEDs();
         lastLEDUpdate = now;
     }
     
@@ -1675,7 +1696,7 @@ void loop() {
     // ========================================================================
     if (now - lastLEDUpdate >= LED_UPDATE_INTERVAL) {
         lastLEDUpdate = now;
-        updateLEDs();
+        if (!serialLineInFlight()) updateLEDs();
     }
     
     // ========================================================================

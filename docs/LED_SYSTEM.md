@@ -262,6 +262,24 @@ without filling the AVR's transmit ring and blocking the LED loop for about 50 m
 second. This carries settings and diagnostics only — rpm is decoded by the Nano from CAN, so
 it never goes over this link.
 
+**Acknowledgements are mandatory, and the strip holds its repaint while a line arrives.**
+`strip.show()` clocks the 20 LEDs out with interrupts disabled for ~0.6 ms, and the AVR's
+USART buffers only two bytes, so a byte that lands during a repaint is dropped. A
+`CFG:`/`RAMP:` line is 60+ bytes (~6 ms of wire time) — longer than the gap between
+repaints — so any repaint during a line used to corrupt it silently: the Pi's connect burst
+(SEQ + CFG + RAMP) landed right as the Nano restarted its boot animation, and the strip sat
+on the default blue ramp for the whole drive. Two controls now prevent that:
+
+- the firmware skips `updateLEDs()` while `cmdSerial` has unread bytes or a partial line
+  (`serialLineInFlight()` in `arduino/src/main.cpp`), so a repaint cannot collide with a
+  line in flight;
+- the Pi waits for `OK:CFG` / `OK:RAMP` (or `ERR:RAMP`) and resends the pair up to 4 times
+  (`_led_send_verified()` in `pi/ui/src/main.py`); the settings are only remembered as
+  "already sent" after the acknowledgement, so a lost line is retried on the next update.
+
+A first byte that arrives *while* a `show()` is already running is still lost — that is
+what the resend covers.
+
 ---
 
 ## Configuration (arduino/src/main.cpp)
@@ -391,6 +409,15 @@ firmware's arithmetic, so a failure means the simulator has drifted from the str
 - **Cause:** Incorrect RPM thresholds in code
 - **Fix:** Adjust RPM_ZONE_* constants in main.cpp
 - **Rebuild:** Recompile and upload firmware
+
+### Strip Stays on the Default Blue Ramp After a Reboot
+- **Cause:** The Pi's connect burst (SEQ + CFG + RAMP) lost bytes to a repaint, so the
+  Nano kept its default ramp. Check the Pi log: `LED strip did not acknowledge ...` or
+  `never acknowledged` means the resend did not get through either.
+- **Test:** `CFG?` on the port must report the ramp you set (`ramp=0:FF0000,...`);
+  `ramp=0:0000FF,...` is the default.
+- **Fix:** Confirm both sides are on the current firmware/app — the firmware holds its
+  repaint while a line arrives (`serialLineInFlight()`), the Pi resends until `OK:RAMP`.
 
 ---
 

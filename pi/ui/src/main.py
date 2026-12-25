@@ -770,6 +770,14 @@ class PiDisplayApp:
         # strip has answered once.
         self.led_status = None
         self.led_config_line = ""
+        # Acks the strip returns for SEQ:/CFG:/RAMP: lines (True = OK, False = ERR:RAMP).
+        # The Nano cannot always hear a line: strip.show() runs with interrupts disabled
+        # for ~0.6 ms while the AVR's USART holds two bytes, so a line that arrives
+        # during a repaint loses characters and is silently ignored - or answered
+        # ERR:RAMP. A missing ack is therefore the signal to resend.
+        self._led_ack_state = {}
+        self._led_ack_event = threading.Event()
+        self._led_ack_lock = threading.RLock()
         
         # Web remote server (for phone control)
         self.web_server = None
@@ -950,8 +958,10 @@ class PiDisplayApp:
             self._led_config_ramp_last = None
             self._led_settings_last = None
             self._load_led_settings()
-            self.apply_led_settings(persist=False)
+            # The reader has to be running before the settings are pushed: it is what
+            # collects the strip's OK:CFG / OK:RAMP acks the verified send waits for.
             self._start_led_reader(conn)
+            self.apply_led_settings(persist=False)
             return
         
         # Not fatal - the strip keeps its own stored sequence - but the cause matters,
@@ -1029,6 +1039,18 @@ class PiDisplayApp:
                 pass  # a partial line during a reset: keep the previous reading
         elif line.startswith("CFG:"):
             self.led_config_line = line
+        elif line.startswith("OK:SEQ:"):
+            self._led_ack_state['seq'] = True
+            self._led_ack_event.set()
+        elif line.startswith("OK:CFG"):
+            self._led_ack_state['cfg'] = True
+            self._led_ack_event.set()
+        elif line.startswith("OK:RAMP"):
+            self._led_ack_state['ramp'] = True
+            self._led_ack_event.set()
+        elif line.startswith("ERR:RAMP"):
+            self._led_ack_state['ramp'] = False
+            self._led_ack_event.set()
 
     @staticmethod
     def _arduino_answers(conn, timeout: float = 3.0) -> bool:
@@ -1279,18 +1301,52 @@ class PiDisplayApp:
         if self.esp32_handler and self.esp32_handler.connected:
             self.esp32_handler.send_selection(self.settings_selection)
     
+    def _led_send_verified(self, lines, expect, attempts: int = 4, timeout: float = 0.35) -> bool:
+        """Write command lines to the strip and wait for its acknowledgements.
+
+        Every SEQ:/CFG:/RAMP: line is answered (OK:SEQ:n, OK:CFG, OK:RAMP or ERR:RAMP),
+        but the Nano cannot always hear it: strip.show() holds interrupts off for
+        ~0.6 ms while the AVR's USART buffers two bytes, so a line that arrives during
+        a repaint loses characters and is ignored. At boot the Pi's burst lands right as
+        the board repaints, which left the strip on its default blue ramp for the whole
+        drive. The collision cannot be prevented from this side, so confirm the ack and
+        resend until it comes back.
+        """
+        if not (hasattr(self, 'arduino_serial') and self.arduino_serial
+                and self.arduino_serial.is_open):
+            return False
+        payload = ("\n".join(lines) + "\n").encode()
+        with self._led_ack_lock:
+            for attempt in range(attempts):
+                for key in expect:
+                    self._led_ack_state[key] = None
+                self._led_ack_event.clear()
+                try:
+                    self.arduino_serial.write(payload)
+                except Exception as e:
+                    print(f"Pi: Failed to send {lines[0].split(':')[0]} to the strip: {e}")
+                    return False
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    states = [self._led_ack_state.get(key) for key in expect]
+                    if all(state is True for state in states):
+                        return True
+                    if any(state is False for state in states):
+                        break  # ERR:RAMP: the strip received a broken line, resend now
+                    self._led_ack_event.wait(0.05)
+                if attempt + 1 < attempts:
+                    print(f"Pi: LED strip did not acknowledge {lines[0].split(':')[0]} "
+                          f"(attempt {attempt + 1}/{attempts}), resending")
+            print(f"Pi: WARNING LED strip never acknowledged {'/'.join(expect)}")
+            return False
+
     def _send_led_sequence_to_arduino(self):
         """Send LED sequence command to Arduino via dedicated serial port"""
-        try:
-            if hasattr(self, 'arduino_serial') and self.arduino_serial and self.arduino_serial.is_open:
-                cmd = f"SEQ:{self.settings.led_sequence}\n"
-                self.arduino_serial.write(cmd.encode())
-                print(f"Pi: Sent LED sequence {self.settings.led_sequence} to Arduino")
-            else:
-                # Arduino serial not connected - this is normal if not wired up
-                pass
-        except Exception as e:
-            print(f"Pi: Failed to send LED sequence to Arduino: {e}")
+        if not (hasattr(self, 'arduino_serial') and self.arduino_serial and self.arduino_serial.is_open):
+            # Arduino serial not connected - this is normal if not wired up
+            return
+        if self._led_send_verified([f"SEQ:{self.settings.led_sequence}"], ['seq']):
+            print(f"Pi: Sent LED sequence {self.settings.led_sequence} to Arduino")
     
     def _send_led_config(self):
         """Send the ramp / brightness / dimming / behavior configuration to the Arduino.
@@ -1321,16 +1377,18 @@ class PiDisplayApp:
             if (line == getattr(self, '_led_config_last', None)
                     and ramp_line == getattr(self, '_led_config_ramp_last', None)):
                 return
-            self.arduino_serial.write((line + "\n").encode())
-            if ramp_line:
-                self.arduino_serial.write((ramp_line + "\n").encode())
-            self._led_config_last = line
-            self._led_config_ramp_last = ramp_line
-            print("Pi: Sent LED configuration to Arduino "
-                  f"(ramp={'yes' if self.settings.led_ramp else 'default'}, "
-                  f"theme={self.settings.led_theme_dim}, "
-                  f"en={self.settings.led_enabled}, "
-                  f"shift={self.settings.led_shift_rpm}@{self.settings.led_shift_hz}Hz)")
+            lines = [line] + ([ramp_line] if ramp_line else [])
+            expect = ['cfg'] + (['ramp'] if ramp_line else [])
+            # Only remembered once the strip confirms it: a line lost to a repaint has
+            # to be retried on the next update, not written off as already sent.
+            if self._led_send_verified(lines, expect):
+                self._led_config_last = line
+                self._led_config_ramp_last = ramp_line
+                print("Pi: Sent LED configuration to Arduino "
+                      f"(ramp={'yes' if self.settings.led_ramp else 'default'}, "
+                      f"theme={self.settings.led_theme_dim}, "
+                      f"en={self.settings.led_enabled}, "
+                      f"shift={self.settings.led_shift_rpm}@{self.settings.led_shift_hz}Hz)")
         except Exception as e:
             print(f"Pi: Failed to send LED configuration: {e}")
 
